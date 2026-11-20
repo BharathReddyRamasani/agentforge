@@ -19,6 +19,10 @@ class RequirementAnalysisResult(BaseModel):
 
     project_name: str = Field(min_length=1)
     purpose: str = ""
+    project_category: str = "Web Application Development"
+    secondary_categories: list[str] = []
+    is_hybrid: bool = False
+    hybrid_label: str = ""
     target_users: list[str] = []
     user_roles: list[str] = []
     core_value_proposition: str = ""
@@ -28,3 +32,6 @@ class RequirementAnalysisResult(BaseModel):
     non_functional_requirements: list[RequirementItem] = []
     constraints: list[str] = []
     ambiguities: list[str] = []
+    missing_requirements: list[str] = []
+    clarification_questions: list[str] = []
+    technical_capabilities: list[str] = []

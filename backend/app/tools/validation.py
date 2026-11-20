@@ -28,24 +28,57 @@ def validate_output(raw: str, schema: type[BaseModel]) -> tuple[BaseModel | None
 
 
 def extract_json(raw: str) -> dict | None:
-    """Extract the first JSON object from an LLM response, tolerating markdown fences."""
-    if not raw:
+    """Extract the first valid JSON object from an LLM response, tolerating markdown fences,
+    reasoning blocks, and preamble/postamble text."""
+    if not raw or not raw.strip():
         return None
     text = raw.strip()
-    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
-    if fence:
-        text = fence.group(1)
-    else:
-        start = text.find("{")
-        end = text.rfind("}")
-        if start == -1 or end <= start:
-            return None
-        text = text[start : end + 1]
+
+    # 1. Direct parse attempt
     try:
         data = json.loads(text)
-        return data if isinstance(data, dict) else None
-    except json.JSONDecodeError:
-        return None
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+
+    # 2. Markdown code fences (find all ```json ... ``` blocks)
+    for m in re.finditer(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL):
+        block = m.group(1).strip()
+        try:
+            data = json.loads(block)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            s, e = block.find("{"), block.rfind("}")
+            if s != -1 and e > s:
+                try:
+                    data = json.loads(block[s : e + 1])
+                    if isinstance(data, dict):
+                        return data
+                except Exception:
+                    pass
+
+    # 3. Find outermost { ... } in the entire text
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        candidate = text[start : end + 1]
+        try:
+            data = json.loads(candidate)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            # Clean trailing commas: ,(\s*[}\]]) -> \1
+            cleaned = re.sub(r",\s*([}\]])", r"\1", candidate)
+            try:
+                data = json.loads(cleaned)
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+
+    return None
 
 
 def validate_file_path(path: str) -> tuple[bool, str]:

@@ -61,6 +61,10 @@ export interface ProjectEvent {
 export interface AnalysisObj {
   project_name: string;
   purpose: string;
+  project_category?: string;
+  secondary_categories?: string[];
+  is_hybrid?: boolean;
+  hybrid_label?: string;
   target_users: string[];
   user_roles: string[];
   core_value_proposition: string;
@@ -70,6 +74,9 @@ export interface AnalysisObj {
   non_functional_requirements: { id: string; title: string; description: string }[];
   constraints: string[];
   ambiguities: string[];
+  missing_requirements?: string[];
+  clarification_questions?: string[];
+  technical_capabilities?: string[];
 }
 
 export interface PlanObj {
@@ -83,7 +90,16 @@ export interface PlanObj {
   };
   full_application_plan: {
     phases: { name: string; description: string; tasks: string[] }[];
-    stack: { frontend: string; backend: string; database: string };
+    stack: {
+      language?: string;
+      frontend: string;
+      backend: string;
+      database: string;
+      ml_framework?: string;
+      data_processing?: string;
+      vector_store?: string;
+      containerization?: string;
+    };
   };
   feature_priorities: { feature: string; priority: string }[];
   revision_notes: string;

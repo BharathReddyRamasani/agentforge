@@ -93,6 +93,9 @@ def chat_completion(
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    if provider == "openrouter":
+        body["include_reasoning"] = False
+        body["reasoning"] = {"max_tokens": 0}
     if use_json_mode:
         body["response_format"] = {"type": "json_object"}
     data = post_json(

@@ -59,6 +59,22 @@ class FallbackLLMProvider(BaseLLMProvider):
             self.last_usage = dict(self.fallback.last_usage or {})
             return text
 
+    def complete_json(self, system, payload, schema, task_name, max_retries=2):
+        """Dispatch complete_json through primary first (preserves mock handler dispatch),
+        then fall back to the secondary only on transient / availability errors."""
+        from app.agents.llm.base import LLMError
+        try:
+            result, usage = self.primary.complete_json(system, payload, schema, task_name, max_retries)
+            return result, usage
+        except Exception as exc:
+            if not self._should_fallback(exc):
+                raise
+            logger.warning(
+                "primary complete_json failed, using configured fallback",
+                extra={"event": "llm_fallback_json", "error": str(exc)[:300]},
+            )
+            return self.fallback.complete_json(system, payload, schema, task_name, max_retries)
+
 
 def _build_adapter(provider: str, model: str) -> BaseLLMProvider:
     if provider == "mock":
@@ -95,8 +111,9 @@ def get_llm_provider(agent_name: str | None = None) -> BaseLLMProvider:
     """Resolve the provider for an agent run.
 
     Precedence: per-agent env (LLM_PROVIDER_<AGENT> / LLM_MODEL_<AGENT>) >
-    LLM_PRIMARY_PROVIDER/LLM_PROVIDER + LLM_MODEL. An explicitly configured
-    LLM_FALLBACK_PROVIDER wraps the primary; otherwise failures are raised clearly.
+    os.environ LLM_PRIMARY_PROVIDER / LLM_PROVIDER > settings.
+    An explicitly configured LLM_FALLBACK_PROVIDER wraps the primary;
+    otherwise failures are raised clearly.
     """
     key = agent_env_key(agent_name)
     provider = os.environ.get(f"LLM_PROVIDER_{key}", "") if key else ""
@@ -108,6 +125,9 @@ def get_llm_provider(agent_name: str | None = None) -> BaseLLMProvider:
 
     fallback_name = (settings.llm_fallback_provider or "").lower()
     if fallback_name and fallback_name != provider and fallback_name in PROVIDERS:
+        # Never wrap mock with a live network fallback — it defeats test isolation
+        if provider == "mock":
+            return primary
         fallback_model = settings.llm_fallback_model or model
         fallback = _build_adapter(fallback_name, fallback_model)
         logger.info(

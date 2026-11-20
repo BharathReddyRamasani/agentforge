@@ -2,19 +2,105 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  @apply bg-slate-50 text-slate-900 antialiased;
+@layer base {
+  :root {
+    --color-canvas: #e9e9ec;
+    --color-card: #ffffff;
+    --color-soft: #f3f3f5;
+    --color-line: #e3e3e8;
+    --color-line-strong: #c9c9d1;
+    --color-ink: #0b0b0c;
+    --color-ink-2: #26262b;
+    --color-muted: #5c5c66;
+    --color-faint: #9b9ba5;
+    --color-night: #050505;
+    --color-night-2: #151517;
+    --color-night-muted: #a6a6b0;
+    --color-violet: #5b14f5;
+    --color-violet-deep: #4207c4;
+    --color-violet-soft: #ede6ff;
+    --color-violet-light: #b9a2ff;
+    --color-pink: #ff8ad8;
+    --color-cyan: #74e3ff;
+    --color-success: #13764a;
+    --color-danger: #c0262d;
+
+    --radius-xs: 10px;
+    --radius-control: 16px;
+    --radius-card-sm: 22px;
+    --radius-card: 30px;
+  }
+
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 16px;
+    line-height: 1.55;
+    letter-spacing: -0.01em;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+    selection-background-color: var(--color-violet);
+    selection-color: #ffffff;
+  }
+
+  ::selection {
+    background-color: #5b14f5;
+    color: #ffffff;
+  }
 }
 
-@keyframes orbit {
-  from {
-    transform: rotate(0deg) translateX(120px) rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg) translateX(120px) rotate(-360deg);
-  }
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.08);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(91, 20, 245, 0.3);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(91, 20, 245, 0.6);
 }
 
-.orbit-node {
-  animation: orbit 18s linear infinite;
+/* Big tight display type: The signature uppercase grotesk */
+.display {
+  font-weight: 600;
+  text-transform: uppercase;
+  line-height: 0.88;
+  letter-spacing: -0.055em;
+}
+
+/* Small caption caps (12px), used for labels and status badges */
+.caps {
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.005em;
+  text-transform: uppercase;
+}
+
+/* An iridescent fill for avatars, pills and highlights */
+.holo-fill {
+  background:
+    radial-gradient(120% 90% at 20% 15%, #ffffff 0%, transparent 38%),
+    radial-gradient(90% 80% at 85% 25%, #74e3ff 0%, transparent 55%),
+    radial-gradient(80% 90% at 30% 90%, #ff8ad8 0%, transparent 55%),
+    linear-gradient(135deg, #b9a2ff, #5b14f5 60%, #4207c4);
+}
+
+.marquee-mask {
+  mask-image: linear-gradient(to right, transparent, #000 10%, #000 90%, transparent);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 10%, #000 90%, transparent);
+}
+
+.glass-panel {
+  background: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(227, 227, 232, 0.8);
 }

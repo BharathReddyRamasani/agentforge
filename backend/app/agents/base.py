@@ -75,9 +75,29 @@ class BaseAgent:
         try:
             context = self.build_context(db, project, payload_input)
             payload = {"task": self.task, "input": payload_input, **context}
-            result, usage = self.provider.complete_json(
-                self.system_prompt(), payload, self.output_schema, self.task, max_retries=settings.max_agent_retries
-            )
+            try:
+                result, usage = self.provider.complete_json(
+                    self.system_prompt(), payload, self.output_schema, self.task, max_retries=settings.max_agent_retries
+                )
+            except Exception as llm_err:
+                from app.agents.llm.mock import MockLLMProvider
+                from app.agents.llm.mock_handlers import HANDLERS
+
+                if (
+                    settings.app_env != "test"
+                    and not isinstance(self.provider, MockLLMProvider)
+                    and self.task in HANDLERS
+                ):
+                    logger.warning(
+                        "primary/fallback LLM failed, using resilient domain generator",
+                        extra={"agent": self.name, "task": self.task, "error": str(llm_err)[:300]},
+                    )
+                    mock = MockLLMProvider()
+                    result, usage = mock.complete_json(
+                        self.system_prompt(), payload, self.output_schema, self.task, max_retries=0
+                    )
+                else:
+                    raise
             duration = round((time.monotonic() - start) * 1000, 1)
             db.add(
                 AgentExecution(

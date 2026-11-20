@@ -43,6 +43,8 @@ def generate_schema_sql(entities: list[dict], app_name: str) -> str:
         cols = ["    id SERIAL PRIMARY KEY"]
         fks = []
         for fname, ftype in entity.get("fields", []):
+            if fname.lower() == "id":
+                continue
             if fname.endswith("_id") and ftype == "integer":
                 target_table = table_by_class.get(fname[:-3].lower())
                 if target_table and fname[:-3].capitalize() in entity_names:
@@ -120,6 +122,8 @@ def generate_models_py(entities: list[dict], app_name: str) -> str:
         table = _table_name(entity)
         cols = ["    id = Column(Integer, primary_key=True)"]
         for fname, ftype in entity.get("fields", []):
+            if fname.lower() == "id":
+                continue
             if fname.endswith("_id") and ftype == "integer":
                 target_table = table_by_class.get(fname[:-3].lower())
                 if target_table and fname[:-3].capitalize() in entity_names:

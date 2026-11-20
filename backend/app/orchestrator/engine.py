@@ -86,6 +86,7 @@ class WorkflowRunner:
         project_id = job.get("project_id")
         job_type = job.get("job_type")
         params = job.get("params", {}) or {}
+        lease = job.get("lease")
         db: Session = self.db_factory()
         try:
             project = db.get(Project, project_id)
@@ -93,6 +94,9 @@ class WorkflowRunner:
                 logger.error("job references unknown project", extra={"project_id": project_id})
                 return
             wf = get_or_create_workflow(db, project)
+            if lease is not None and wf.job_id is not None and wf.job_id != lease:
+                logger.info("superseded job ignored", extra={"project_id": project_id, "event": job_type})
+                return
             self._check_cancel(db, project, wf)
             if job_type == "analyze":
                 self._run_analyze(db, project, wf)
@@ -129,10 +133,11 @@ class WorkflowRunner:
             except Exception:
                 logger.exception("failure handling crashed", extra={"project_id": project_id})
         finally:
-            # Release the job lease so cancel/retry report truthfully afterwards
+            # Release the job lease so cancel/retry report truthfully afterwards —
+            # but never clear a NEWER lease (a retriggered job owns it now).
             try:
                 wf = db.query(WorkflowState).filter(WorkflowState.project_id == project_id).first()
-                if wf is not None and wf.job_id:
+                if wf is not None and wf.job_id and (lease is None or wf.job_id == lease):
                     wf.job_id = None
                     db.commit()
             except Exception:
@@ -155,6 +160,8 @@ class WorkflowRunner:
         except InvalidTransitionError:
             changed = False
         wf.state = "CANCELLED"
+        wf.cancel_requested = False
+        wf.job_id = None
         wf.finished_at = utcnow()
         db.commit()
         if changed:

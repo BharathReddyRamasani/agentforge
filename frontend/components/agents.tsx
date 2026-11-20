@@ -20,10 +20,10 @@ const AGENT_META: { key: string; label: string }[] = [
 
 export function agentStageStatus(agents: AgentStatus[], stage: string): string {
   const rows = agents.filter((a) => a.stage === stage);
-  if (rows.some((r) => r.status === "running")) return "running";
-  if (rows.some((r) => r.status === "failed")) return "failed";
-  if (rows.length > 0 && rows.every((r) => r.status === "completed")) return "completed";
-  return "pending";
+  if (rows.length === 0) return "pending";
+  // The current state of a stage is determined by its most recent task run
+  const latest = rows[rows.length - 1];
+  return latest.status;
 }
 
 export function AgentCard({ label, status }: { label: string; status: string }) {

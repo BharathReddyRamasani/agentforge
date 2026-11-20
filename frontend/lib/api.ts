@@ -36,6 +36,13 @@ async function request<T>(path: string, token: string | null, init?: RequestInit
   if (res.status === 204) return undefined as T;
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && token && typeof window !== "undefined" && !path.startsWith("/api/auth/")) {
+      // Session expired or revoked mid-use (e.g. stale preview tokens): force re-login
+      // instead of leaving screens and iframes silently broken.
+      localStorage.removeItem("agentforge_token");
+      localStorage.removeItem("agentforge_user");
+      window.location.href = "/login";
+    }
     if (body?.error) throw new ApiError(body.error.code ?? "ERROR", res.status, body.error.message ?? "Request failed");
     throw new ApiError("ERROR", res.status, `Request failed (${res.status})`);
   }
@@ -81,7 +88,9 @@ export const api = {
   previewUrl: (id: number, token: string, version?: number) =>
     apiUrl(`/api/projects/${id}/prototype/preview${version ? `?version=${version}` : ""}`, token),
   applicationPreviewUrl: (id: number, token: string) =>
-    apiUrl(`/api/projects/${id}/application/preview`, token),
+    // Trailing slash: the built app uses relative asset URLs, which resolve
+    // correctly only under .../preview/ (not .../preview).
+    apiUrl(`/api/projects/${id}/application/preview/`, token),
 
   startEngineering: (token: string, id: number) => post(`/api/projects/${id}/engineering/start`, token),
   cancel: (token: string, id: number) => post(`/api/projects/${id}/cancel`, token),

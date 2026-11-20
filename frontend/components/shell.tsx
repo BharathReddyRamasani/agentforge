@@ -36,11 +36,12 @@ export function Sidebar() {
 
   const nav = (
     <div className="flex h-full flex-col bg-slate-950 text-slate-200">
-      <div className="flex items-center gap-2 px-5 pb-5 pt-6">
-        <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-indigo-700">
-          <Hexagon className="h-5 w-5 text-white" />
-        </span>
-        <span className="text-lg font-bold text-white">AgentForge</span>
+      <div className="flex items-center gap-2.5 px-5 pb-5 pt-6">
+        <svg viewBox="0 0 32 32" className="size-8 shrink-0" aria-hidden>
+          <circle cx="16" cy="16" r="13" fill="none" stroke="#fff" strokeWidth="2.4" />
+          <circle cx="16" cy="16" r="6.5" fill="#fff" />
+        </svg>
+        <span className="text-lg font-bold tracking-tight text-white">Agent<span className="text-violet-light">Forge</span></span>
       </div>
       <nav className="flex-1 space-y-1 px-3">
         {NAV.map((item) => {
@@ -51,8 +52,8 @@ export function Sidebar() {
               href={item.href}
               onClick={() => setOpen(false)}
               className={cn(
-                "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium",
-                active ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                "flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors",
+                active ? "bg-violet text-white shadow-violet" : "text-slate-300 hover:bg-slate-800 hover:text-white"
               )}
             >
               <item.icon className="h-4 w-4" />

@@ -39,3 +39,32 @@ def test_notifications_flow(client, user_headers, project):
     assert client.post(f"/api/notifications/{nid}/read", headers=user_headers).status_code == 200
     r = client.get("/api/notifications?unread_only=true", headers=user_headers)
     assert all(n["id"] != nid for n in r.json())
+
+
+def test_audit_trail_survives_project_delete(client, user_headers, project):
+    """Deleting a project must preserve history: earlier audit rows are detached
+    (not cascade-destroyed) and the deletion itself is recorded."""
+    from tests.conftest import submit_requirement
+
+    from app.core.database import SessionLocal
+    from app.models.events import AuditLog
+
+    pid = project["id"]
+    submit_requirement(client, user_headers, pid)
+    db = SessionLocal()
+    try:
+        before = db.query(AuditLog).filter(AuditLog.project_id == pid).count()
+        assert before >= 2
+    finally:
+        db.close()
+    assert client.delete(f"/api/projects/{pid}", headers=user_headers).status_code == 204
+    db = SessionLocal()
+    try:
+        detached = db.query(AuditLog).filter(AuditLog.project_id.is_(None)).all()
+        actions = [a.action for a in detached]
+        assert "project_deleted" in actions
+        assert "requirement_submitted" in actions
+        assert "project_created" in actions
+        assert db.query(AuditLog).filter(AuditLog.project_id == pid).count() == 0
+    finally:
+        db.close()

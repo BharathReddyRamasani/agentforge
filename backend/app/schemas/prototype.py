@@ -18,7 +18,20 @@ class StatItem(BaseModel):
 
 
 class ScreenSection(BaseModel):
-    type: Literal["hero", "stats", "cards", "list", "form", "detail", "chart"] = "cards"
+    type: Literal[
+        "hero",
+        "stats",
+        "cards",
+        "list",
+        "form",
+        "detail",
+        "chart",
+        "ml_studio",
+        "genai_rag",
+        "computer_vision",
+        "automation_dag",
+        "api_console",
+    ] = "cards"
     title: str = ""
     subtitle: str = ""
     items: list[str] = []

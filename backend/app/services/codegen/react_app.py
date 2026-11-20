@@ -40,29 +40,45 @@ def _entity_configs(entities: list[dict]) -> list[dict]:
     return out
 
 
+def _needs_charts(entities: list[dict]) -> bool:
+    """Return True when the domain is chart/analytics-heavy (AI/ML, Finance, CRM, HR analytics)."""
+    chart_names = {"trainingrun", "modelversion", "experiment", "dataset", "invoice", "expense",
+                   "budget", "transaction", "deal", "metric", "report"}
+    for e in entities:
+        if e.get("name", "").lower() in chart_names:
+            return True
+    return False
+
+
 def generate_package_json(entities: list[dict], app_name: str) -> str:
+    deps: dict = {
+        "react": "^18.3.1",
+        "react-dom": "^18.3.1",
+        "react-router-dom": "^6.28.0",
+        "lucide-react": "^0.469.0",
+    }
+    dev_deps: dict = {
+        "@types/react": "^18.3.12",
+        "@types/react-dom": "^18.3.1",
+        "@vitejs/plugin-react": "^4.3.4",
+        "autoprefixer": "^10.4.20",
+        "postcss": "^8.4.49",
+        "tailwindcss": "^3.4.17",
+        "typescript": "^5.6.3",
+        "vite": "^5.4.11",
+    }
+    # Add recharts for analytics-heavy domains (AI/ML, Finance, CRM)
+    if _needs_charts(entities):
+        deps["recharts"] = "^2.12.7"
+        dev_deps["@types/recharts"] = "^1.8.29"
     pkg = {
         "name": _pkg_name(app_name),
         "private": True,
         "version": "1.0.0",
         "type": "module",
         "scripts": {"dev": "vite", "build": "vite build", "preview": "vite preview"},
-        "dependencies": {
-            "react": "^18.3.1",
-            "react-dom": "^18.3.1",
-            "react-router-dom": "^6.28.0",
-            "lucide-react": "^0.469.0",
-        },
-        "devDependencies": {
-            "@types/react": "^18.3.12",
-            "@types/react-dom": "^18.3.1",
-            "@vitejs/plugin-react": "^4.3.4",
-            "autoprefixer": "^10.4.20",
-            "postcss": "^8.4.49",
-            "tailwindcss": "^3.4.17",
-            "typescript": "^5.6.3",
-            "vite": "^5.4.11",
-        },
+        "dependencies": deps,
+        "devDependencies": dev_deps,
     }
     return json.dumps(pkg, indent=2) + "\n"
 
@@ -73,6 +89,9 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
+  // Relative asset URLs so the production build works under ANY mount path
+  // (AgentForge preview, sub-path deployments, static hosts) — never absolute /assets.
+  base: "./",
   server: {
     port: 5173,
     proxy: { "/api": { target: "http://localhost:8001", changeOrigin: true } },
@@ -475,23 +494,80 @@ export function Toast({ message }: { message: string }) {
     </div>
   );
 }
+
+export function ConfirmModal({ title, body, confirmLabel, onConfirm, onCancel }: {
+  title: string;
+  body: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" onClick={onCancel}>
+      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl animate-fade-up" onClick={(e) => e.stopPropagation()}>
+        <h3 className="text-lg font-bold text-slate-900">{title}</h3>
+        <p className="mt-2 text-sm text-slate-600">{body}</p>
+        <div className="mt-5 flex justify-end gap-2">
+          <button onClick={onCancel} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+            Cancel
+          </button>
+          <button onClick={onConfirm} className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700">
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SearchInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
+  return (
+    <div className="relative">
+      <span className="pointer-events-none absolute left-3 top-2.5 text-slate-400">⌕</span>
+      <input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder ?? "Search…"}
+        className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm focus:border-indigo-500 focus:outline-none"
+      />
+    </div>
+  );
+}
 """
 
 
 def generate_layout_tsx(entities: list[dict], app_name: str) -> str:
-    return f"""import {{ LayoutDashboard, LogOut, UserCircle }} from "lucide-react";
+    return f"""import {{ LayoutDashboard, LogOut, Menu, UserCircle, X }} from "lucide-react";
 import {{ Link, NavLink, Outlet, useNavigate }} from "react-router-dom";
+import {{ useState }} from "react";
 import {{ useAuth }} from "../context/AuthContext";
 import {{ ENTITIES }} from "../entities";
 
 export default function Layout() {{
   const {{ user, logout }} = useAuth();
   const navigate = useNavigate();
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const doLogout = () => {{
     logout();
     navigate("/login");
   }};
+
+  const navClass = (isActive: boolean) =>
+    `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium ${{isActive ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800"}}`;
+
+  const links = (
+    <>
+      <NavLink to="/" end className={{({{ isActive }}) => navClass(isActive)}} onClick={{() => setMenuOpen(false)}}>
+        <LayoutDashboard className="h-4 w-4" /> Dashboard
+      </NavLink>
+      {{ENTITIES.map((e) => (
+        <NavLink key={{e.key}} to={{`/e/${{e.key}}`}} className={{({{ isActive }}) => navClass(isActive)}} onClick={{() => setMenuOpen(false)}}>
+          <span className="h-1.5 w-1.5 rounded-full bg-current" /> {{e.label}}s
+        </NavLink>
+      ))}}
+    </>
+  );
 
   return (
     <div className="flex min-h-screen">
@@ -501,14 +577,7 @@ export default function Layout() {{
           <p className="text-xs text-slate-400">Autonomous workspace</p>
         </div>
         <nav className="flex-1 space-y-1 px-3">
-          <NavLink to="/" end className={{({{ isActive }}) => `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium ${{isActive ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800"}}`}}>
-            <LayoutDashboard className="h-4 w-4" /> Dashboard
-          </NavLink>
-          {{ENTITIES.map((e) => (
-            <NavLink key={{e.key}} to={{`/e/${{e.key}}`}} className={{({{ isActive }}) => `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium ${{isActive ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800"}}`}}>
-              <span className="h-1.5 w-1.5 rounded-full bg-current" /> {{e.label}}s
-            </NavLink>
-          ))}}
+          {{links}}
         </nav>
         <div className="border-t border-slate-800 p-4">
           <div className="flex items-center gap-3">
@@ -526,9 +595,29 @@ export default function Layout() {{
         </div>
       </aside>
 
+      {{menuOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden">
+          <div className="absolute inset-0 bg-slate-900/50" onClick={{() => setMenuOpen(false)}} />
+          <aside className="absolute left-0 top-0 flex h-full w-64 flex-col bg-slate-950 text-slate-200">
+            <div className="flex items-center justify-between px-5 pb-3 pt-6">
+              <span className="text-lg font-bold text-white">{app_name}</span>
+              <button onClick={{() => setMenuOpen(false)}} className="rounded-lg p-1 text-slate-400 hover:bg-slate-800" aria-label="Close menu">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <nav className="flex-1 space-y-1 px-3">{{links}}</nav>
+          </aside>
+        </div>
+      )}}
+
       <div className="min-w-0 flex-1">
         <header className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-4">
-          <p className="font-bold text-slate-900">{app_name}</p>
+          <div className="flex items-center gap-3">
+            <button onClick={{() => setMenuOpen(true)}} className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 lg:hidden" aria-label="Open menu">
+              <Menu className="h-5 w-5" />
+            </button>
+            <p className="font-bold text-slate-900">{app_name}</p>
+          </div>
           <div className="flex items-center gap-3">
             <Link to="/profile" className="flex items-center gap-2 text-sm font-medium text-slate-600 hover:text-indigo-600">
               <UserCircle className="h-5 w-5" /> {{user?.name?.split(" ")[0]}}
@@ -549,10 +638,33 @@ export default function Layout() {{
 
 
 def generate_dashboard_tsx(entities: list[dict], app_name: str, tagline: str) -> str:
+    use_charts = _needs_charts(entities)
+    chart_import = (
+        'import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";\n'
+        if use_charts else ""
+    )
+    chart_section = """
+      <Card className="mt-5 p-5">
+        <h2 className="mb-4 font-bold text-slate-900">Records Overview</h2>
+        {loading ? (
+          <Spinner />
+        ) : (
+          <ResponsiveContainer width="100%" height={200}>
+            <BarChart data={ENTITIES.map((e) => ({ name: e.label, count: counts[e.plural] ?? 0 }))}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+              <XAxis dataKey="name" tick={{ fontSize: 12 }} />
+              <YAxis tick={{ fontSize: 12 }} />
+              <Tooltip />
+              <Bar dataKey="count" fill="#6366f1" radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        )}
+      </Card>""" if use_charts else ""
     return f"""import {{ useEffect, useState }} from "react";
 import {{ api }} from "../api/client";
 import {{ ENTITIES, Row }} from "../entities";
 import {{ Card, EmptyState, Spinner, StatCard, Badge }} from "../components/ui";
+{chart_import}
 
 const TINTS = ["indigo", "emerald", "amber", "sky"];
 
@@ -587,6 +699,9 @@ export default function Dashboard() {{
     }};
   }}, []);
 
+  const maxCount = Math.max(1, ...ENTITIES.map((x) => counts[x.plural] ?? 0));
+  const barPct = (plural: string) => Math.round(((counts[plural] ?? 0) / maxCount) * 100);
+
   return (
     <div className="animate-fade-up">
       <div className="rounded-2xl bg-gradient-to-br from-indigo-600 via-indigo-700 to-slate-900 p-8 text-white shadow-lg">
@@ -600,6 +715,25 @@ export default function Dashboard() {{
         ))}}
       </div>
 
+      <Card className="mt-5 p-5">
+        <h2 className="mb-4 font-bold text-slate-900">Records by Type</h2>
+        {{loading ? (
+          <Spinner />
+        ) : (
+          <div className="grid gap-2.5">
+            {{ENTITIES.map((e) => (
+              <div key={{e.key}} className="grid grid-cols-[130px_1fr_48px] items-center gap-3 text-sm">
+                <span className="truncate font-medium text-slate-600">{{e.label}}s</span>
+                <div className="h-2.5 overflow-hidden rounded-full bg-slate-100">
+                  <div className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-sky-500 transition-all" style={{{{ width: barPct(e.plural) + "%" }}}} />
+                </div>
+                <span className="text-right font-bold text-slate-800">{{counts[e.plural] ?? 0}}</span>
+              </div>
+            ))}}
+          </div>
+        )}}
+      </Card>
+      {chart_section}
       {{ENTITIES.slice(0, 2).map((e) => (
         <Card key={{e.key}} className="mt-5 p-5">
           <h2 className="mb-3 font-bold text-slate-900">Recent {{e.label}}s</h2>
@@ -628,11 +762,13 @@ export default function Dashboard() {{
 
 
 def generate_entity_page_tsx() -> str:
-    return """import { useCallback, useEffect, useState } from "react";
+    return """import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type { EntityConfig, Row } from "../entities";
-import { Badge, Button, Card, EmptyState, Modal, Spinner, Toast } from "../components/ui";
+import { Badge, Button, Card, ConfirmModal, EmptyState, Modal, SearchInput, Spinner, Toast } from "../components/ui";
+
+const PAGE_SIZE = 8;
 
 export default function EntityPage({ entity }: { entity: EntityConfig }) {
   const [rows, setRows] = useState<Row[]>([]);
@@ -640,8 +776,14 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Row | null>(null);
   const [form, setForm] = useState<Row>({});
+  const [formError, setFormError] = useState("");
   const [toast, setToast] = useState("");
   const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
+  const [sortKey, setSortKey] = useState<string>("id");
+  const [sortDir, setSortDir] = useState<1 | -1>(1);
+  const [page, setPage] = useState(1);
+  const [confirmId, setConfirmId] = useState<number | null>(null);
 
   const flash = useCallback((msg: string) => {
     setToast(msg);
@@ -664,6 +806,44 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    setQuery("");
+    setPage(1);
+    setSortKey("id");
+    setSortDir(1);
+  }, [entity.key]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const base = q
+      ? rows.filter((r) => [r.id, ...entity.fields.map((f) => r[f.name])].some((v) => String(v ?? "").toLowerCase().includes(q)))
+      : [...rows];
+    base.sort((a, b) => {
+      const av = sortKey === "id" ? a.id : a[sortKey];
+      const bv = sortKey === "id" ? b.id : b[sortKey];
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      return (av > bv ? 1 : av < bv ? -1 : 0) * sortDir;
+    });
+    return base;
+  }, [rows, query, sortKey, sortDir, entity]);
+
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount);
+  const pageRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  const toggleSort = (key: string) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === 1 ? -1 : 1));
+    } else {
+      setSortKey(key);
+      setSortDir(1);
+    }
+    setPage(1);
+  };
+
+  const sortMark = (key: string) => (sortKey === key ? (sortDir === 1 ? " ▲" : " ▼") : "");
+
   const openCreate = () => {
     setEditing(null);
     setForm({});
@@ -677,6 +857,15 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
   };
 
   const save = async () => {
+    const missing = entity.fields
+      .filter((f) => f.type !== "textarea")
+      .filter((f) => String(form[f.name] ?? "").trim() === "")
+      .map((f) => f.label);
+    if (missing.length) {
+      setFormError(`Please fill in: ${missing.join(", ")}`);
+      return;
+    }
+    setFormError("");
     try {
       if (editing?.id) {
         await api.update(entity.plural, editing.id, form);
@@ -694,13 +883,14 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
   };
 
   const remove = async (id: number) => {
-    if (!window.confirm(`Delete this ${entity.label.toLowerCase()}?`)) return;
     try {
       await api.remove(entity.plural, id);
       flash("Record deleted");
+      setConfirmId(null);
       await load();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Delete failed");
+      setConfirmId(null);
     }
   };
 
@@ -718,27 +908,41 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
         </Button>
       </div>
 
-      {error && <p className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
+      {error && (
+        <div className="mb-3 flex flex-wrap items-center gap-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">
+          <span className="flex-1">{error}</span>
+          <button onClick={() => void load()} className="rounded-lg border border-red-200 px-3 py-1 text-xs font-semibold hover:bg-red-100">
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="mb-3 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-center">
+        <SearchInput value={query} onChange={(v) => { setQuery(v); setPage(1); }} placeholder={`Search ${entity.label.toLowerCase()}s…`} />
+        <p className="text-xs text-slate-500">{filtered.length} of {rows.length} records</p>
+      </div>
 
       <Card>
         {loading ? (
           <Spinner />
         ) : rows.length === 0 ? (
           <EmptyState title={`No ${entity.label.toLowerCase()}s yet`} hint={`Add your first ${entity.label.toLowerCase()} to get started.`} />
+        ) : filtered.length === 0 ? (
+          <EmptyState title="No matches" hint={`Nothing matches "${query}".`} />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-100 text-xs uppercase tracking-wide text-slate-400">
-                  <th className="px-5 py-3">ID</th>
+                  <th className="px-5 py-3"><button onClick={() => toggleSort("id")} className="font-semibold uppercase hover:text-slate-600">ID{sortMark("id")}</button></th>
                   {entity.fields.map((f) => (
-                    <th key={f.name} className="px-5 py-3">{f.label}</th>
+                    <th key={f.name} className="px-5 py-3"><button onClick={() => toggleSort(f.name)} className="font-semibold uppercase hover:text-slate-600">{f.label}{sortMark(f.name)}</button></th>
                   ))}
                   <th className="px-5 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row, idx) => (
+                {pageRows.map((row, idx) => (
                   <tr key={row.id ?? idx} className="border-b border-slate-50 transition last:border-0 hover:bg-slate-50/70">
                     <td className="px-5 py-3 text-xs text-slate-400">#{row.id ?? idx + 1}</td>
                     {entity.fields.map((f) => (
@@ -750,7 +954,7 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
                       <button onClick={() => openEdit(row)} className="mr-1 rounded-lg p-2 text-slate-400 hover:bg-indigo-50 hover:text-indigo-600" title="Edit">
                         <Pencil className="h-4 w-4" />
                       </button>
-                      <button onClick={() => row.id !== undefined && void remove(row.id)} className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600" title="Delete">
+                      <button onClick={() => row.id !== undefined && setConfirmId(row.id)} className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600" title="Delete">
                         <Trash2 className="h-4 w-4" />
                       </button>
                     </td>
@@ -762,12 +966,32 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
         )}
       </Card>
 
+      {pageCount > 1 && (
+        <div className="mt-3 flex items-center justify-between text-sm">
+          <p className="text-slate-500">Page {safePage} of {pageCount}</p>
+          <div className="flex gap-2">
+            <Button variant="outline" className="btn-sm" disabled={safePage <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Previous</Button>
+            <Button variant="outline" className="btn-sm" disabled={safePage >= pageCount} onClick={() => setPage((p) => Math.min(pageCount, p + 1))}>Next</Button>
+          </div>
+        </div>
+      )}
+
+      {confirmId !== null && (
+        <ConfirmModal
+          title={`Delete ${entity.label}?`}
+          body="This record will be permanently removed. This action cannot be undone."
+          confirmLabel="Delete"
+          onConfirm={() => void remove(confirmId)}
+          onCancel={() => setConfirmId(null)}
+        />
+      )}
+
       {modalOpen && (
         <Modal title={editing ? `Edit ${entity.label}` : `New ${entity.label}`} onClose={() => setModalOpen(false)}>
           <div className="grid gap-3">
             {entity.fields.map((f) => (
               <label key={f.name} className="block text-sm font-semibold text-slate-600">
-                {f.label}
+                {f.label}{f.type !== "textarea" && <span className="text-red-500"> *</span>}
                 {f.type === "textarea" ? (
                   <textarea rows={3} value={form[f.name] ?? ""} onChange={(e) => setField(f.name, e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
                 ) : (
@@ -775,6 +999,7 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
                 )}
               </label>
             ))}
+            {formError && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{formError}</p>}
             <div className="mt-2 flex justify-end gap-2">
               <Button variant="outline" onClick={() => setModalOpen(false)}>Cancel</Button>
               <Button onClick={() => void save()}>Save</Button>

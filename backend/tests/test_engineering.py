@@ -58,6 +58,7 @@ def test_engineering_pipeline_to_completed(client, user_headers, project):
     assert dist_index.exists(), "Vite production build missing"
     assert "root" in dist_index.read_text(encoding="utf-8")
 
+    token = user_headers["Authorization"].split(" ", 1)[1]
     # Live full-scale application preview serves the built SPA
     r = client.get(f"/api/projects/{pid}/application/preview?token={token}")
     assert r.status_code == 200
@@ -68,7 +69,6 @@ def test_engineering_pipeline_to_completed(client, user_headers, project):
     assert {d["kind"] for d in downloads} == {"prototype", "application", "docs", "deployment", "full"}
     assert all(d["size"] > 0 for d in downloads)
 
-    token = user_headers["Authorization"].split(" ", 1)[1]
     r = client.get(f"/api/projects/{pid}/download?type=full&token={token}")
     assert r.status_code == 200
     assert r.headers["content-type"] == "application/zip"

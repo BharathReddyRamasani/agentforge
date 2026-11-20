@@ -32,6 +32,86 @@ def test_approve_without_prototype_rejected(client, user_headers, project):
     assert r.status_code == 409
 
 
+def test_double_submit_rejected_while_lease_held(client, user_headers, project):
+    from app.core.database import SessionLocal
+    from app.models.project import WorkflowState
+
+    pid = project["id"]
+    submit_requirement(client, user_headers, pid)
+    db = SessionLocal()
+    try:
+        wf = db.query(WorkflowState).filter(WorkflowState.project_id == pid).first()
+        wf.job_id = "analyze-heldlease"
+        db.commit()
+    finally:
+        db.close()
+    r = client.post(f"/api/projects/{pid}/requirements/analyze", headers=user_headers)
+    assert r.status_code == 409
+    assert "already submitted" in r.json()["error"]["message"]
+
+
+def test_retry_recovers_created_with_lost_trigger(client, user_headers, project):
+    pid = project["id"]
+    submit_requirement(client, user_headers, pid)
+    # No job ever ran (lost trigger): retry must start analysis, not 409
+    r = client.post(f"/api/projects/{pid}/retry", headers=user_headers)
+    assert r.status_code == 202, r.text
+    w = client.get(f"/api/projects/{pid}/workflow", headers=user_headers).json()
+    assert w["status"] == "PLANNING"
+
+
+def test_retry_created_without_requirements_rejected(client, user_headers, project):
+    pid = project["id"]
+    r = client.post(f"/api/projects/{pid}/retry", headers=user_headers)
+    assert r.status_code == 409
+
+
+def test_superseded_job_exits_quietly(client, user_headers, project):
+    from app.core.database import SessionLocal
+    from app.models.project import Project, WorkflowState
+    from app.orchestrator.engine import WorkflowRunner
+
+    pid = project["id"]
+    submit_requirement(client, user_headers, pid)
+    db = SessionLocal()
+    try:
+        wf = db.query(WorkflowState).filter(WorkflowState.project_id == pid).first()
+        wf.job_id = "analyze-newerlease"
+        db.commit()
+    finally:
+        db.close()
+    # A stale queued job carrying an old lease must not execute or fail the project
+    WorkflowRunner().run_job({"project_id": pid, "job_type": "analyze", "params": {}, "lease": "analyze-oldlease"})
+    db = SessionLocal()
+    try:
+        p = db.get(Project, pid)
+        assert p.status.value == "CREATED"
+        wf = db.query(WorkflowState).filter(WorkflowState.project_id == pid).first()
+        assert wf.job_id == "analyze-newerlease"
+    finally:
+        db.close()
+
+
+def test_startup_recovers_lost_analyze_trigger(client, user_headers, project):
+    from app.core.database import SessionLocal
+    from app.models.project import Project, WorkflowState
+    from app.main import _recover_stale_job_leases
+
+    pid = project["id"]
+    submit_requirement(client, user_headers, pid)
+    db = SessionLocal()
+    try:
+        wf = db.query(WorkflowState).filter(WorkflowState.project_id == pid).first()
+        wf.job_id = "analyze-deadprocess"
+        db.commit()
+    finally:
+        db.close()
+    _recover_stale_job_leases()
+    w = client.get(f"/api/projects/{pid}/workflow", headers=user_headers).json()
+    assert w["status"] == "PLANNING", w
+    assert client.get(f"/api/projects/{pid}/analysis", headers=user_headers).status_code == 200
+
+
 def test_duplicate_approval_rejected(client, user_headers, project):
     pid = project["id"]
     submit_requirement(client, user_headers, pid)

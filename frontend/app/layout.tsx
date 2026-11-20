@@ -1,18 +1,21 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
 import "./globals.css";
 
-const inter = Inter({ subsets: ["latin"] });
-
 export const metadata: Metadata = {
-  title: "AgentForge — Turn Requirements into Real Applications",
-  description: "Autonomous multi-agent AI software engineering platform with prototype-first validation.",
+  title: "AgentForge — Autonomous AI Software Foundry & Swarm Engineering",
+  description:
+    "The autonomous AI CTO and multi-agent software engineering platform. Turn natural language requirements into interactive prototypes and tested, containerized full-stack systems.",
+  icons: {
+    icon: "/favicon.ico",
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
-      <body className={inter.className}>{children}</body>
+    <html lang="en" className="dark scroll-smooth">
+      <body className="font-sans min-h-screen bg-slate-950 text-slate-100 antialiased">
+        {children}
+      </body>
     </html>
   );
 }

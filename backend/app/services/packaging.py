@@ -47,6 +47,12 @@ def build_zip(project_id: int, kind: str) -> Path:
         added: set[str] = set()
 
         def _add_file(file: Path, arcname: str) -> None:
+            # Never archive the archive being written, nor any other zip (prevents
+            # self-inclusion corruption where the full package swallowed itself).
+            if file.resolve() == target.resolve():
+                return
+            if file.suffix.lower() == ".zip":
+                return
             if arcname in added or arcname in LEGACY_EXCLUDED:
                 return
             parts = arcname.split("/")

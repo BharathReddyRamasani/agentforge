@@ -101,11 +101,16 @@ export function PlanView({ projectId }: { projectId: number }) {
                 ))}
               </ul>
             </SectionCard>
-            <SectionCard title="Technology Stack">
+            <SectionCard title="Requirement-Driven Technology Stack">
               <div className="grid gap-2 text-sm text-slate-700">
-                <div className="flex justify-between border-b border-slate-100 py-1.5"><span className="text-slate-500">Frontend</span><span className="font-medium">{full.stack.frontend}</span></div>
-                <div className="flex justify-between border-b border-slate-100 py-1.5"><span className="text-slate-500">Backend</span><span className="font-medium">{full.stack.backend}</span></div>
-                <div className="flex justify-between py-1.5"><span className="text-slate-500">Database</span><span className="font-medium">{full.stack.database}</span></div>
+                {full.stack.language && <div className="flex justify-between border-b border-slate-100 py-1.5"><span className="text-slate-500">Language</span><span className="font-medium text-slate-800">{full.stack.language}</span></div>}
+                <div className="flex justify-between border-b border-slate-100 py-1.5"><span className="text-slate-500">Frontend</span><span className="font-medium text-slate-800">{full.stack.frontend}</span></div>
+                <div className="flex justify-between border-b border-slate-100 py-1.5"><span className="text-slate-500">Backend</span><span className="font-medium text-slate-800">{full.stack.backend}</span></div>
+                <div className="flex justify-between border-b border-slate-100 py-1.5"><span className="text-slate-500">Database</span><span className="font-medium text-slate-800">{full.stack.database}</span></div>
+                {full.stack.ml_framework && <div className="flex justify-between border-b border-slate-100 py-1.5"><span className="text-slate-500">ML / Deep Learning</span><span className="font-medium text-indigo-600">{full.stack.ml_framework}</span></div>}
+                {full.stack.data_processing && <div className="flex justify-between border-b border-slate-100 py-1.5"><span className="text-slate-500">Data Processing</span><span className="font-medium text-blue-600">{full.stack.data_processing}</span></div>}
+                {full.stack.vector_store && <div className="flex justify-between border-b border-slate-100 py-1.5"><span className="text-slate-500">Vector Store</span><span className="font-medium text-purple-600">{full.stack.vector_store}</span></div>}
+                {full.stack.containerization && <div className="flex justify-between py-1.5"><span className="text-slate-500">Containerization</span><span className="font-medium text-slate-800">{full.stack.containerization}</span></div>}
               </div>
             </SectionCard>
           </>

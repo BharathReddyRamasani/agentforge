@@ -54,7 +54,13 @@ def logout(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from fastapi.responses import JSONResponse
+
+    from app.api.deps import PREVIEW_COOKIE
+
     token = credentials.credentials if credentials else ""
     revoked = revoke_token(token) if token else False
     audit(db, user.id, None, "user_logout", "")
-    return MessageResponse(status="ok", message="Logged out" if revoked else "Logged out")
+    response = JSONResponse(content=MessageResponse(status="ok", message="Logged out" if revoked else "Logged out").model_dump())
+    response.delete_cookie(PREVIEW_COOKIE, path="/")
+    return response

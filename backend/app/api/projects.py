@@ -62,10 +62,15 @@ def _trigger(db: Session, project: Project, job_type: str, params: dict | None =
             raise HTTPException(status_code=409, detail=f"A {job_type} job is already running for this project")
         if job_type == "engineering" and project.status.value in ENGINEERING_ACTIVE:
             raise HTTPException(status_code=409, detail="Engineering is already running for this project")
+        if wf.job_id:
+            raise HTTPException(status_code=409, detail=f"Job {wf.job_id} was already submitted and has not finished; wait for it or cancel it first")
+    # The lease travels inside the job: a superseded (replaced/cancelled-then-retriggered)
+    # job exits quietly instead of double-executing.
+    lease = f"{job_type}-{uuid.uuid4().hex[:8]}"
     wf.cancel_requested = False
-    wf.job_id = f"{job_type}-{uuid.uuid4().hex[:8]}"
+    wf.job_id = lease
     db.commit()
-    job = {"project_id": project.id, "job_type": job_type, "params": params or {}}
+    job = {"project_id": project.id, "job_type": job_type, "params": params or {}, "lease": lease}
     get_job_queue().enqueue(job)
     return {"status": "started", "job_type": job_type}
 
@@ -103,10 +108,18 @@ def get_project(project_id: int, user: User = Depends(get_current_user), db: Ses
 
 @router.delete("/{project_id}", status_code=204)
 def delete_project(project_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.models.events import AuditLog
+    from app.models.notification import Notification
+
     project = get_owned_project(project_id, user, db)
-    audit(db, user.id, project.id, "project_deleted", f"name={project.name}")
+    name = project.name
+    # Preserve history: detach (don't cascade-delete) audit + notification rows first,
+    # then record the deletion itself with no project reference so it survives too.
+    db.query(AuditLog).filter(AuditLog.project_id == project.id).update({AuditLog.project_id: None})
+    db.query(Notification).filter(Notification.project_id == project.id).update({Notification.project_id: None})
     db.delete(project)
     db.commit()
+    audit(db, user.id, None, "project_deleted", f"name={name} id={project_id}")
     return None
 
 
@@ -387,14 +400,24 @@ def cancel_workflow(project_id: int, user: User = Depends(get_current_user), db:
 def retry_workflow(project_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     project = get_owned_project(project_id, user, db)
     wf = get_or_create_workflow(db, project)
-    # Legitimate waiting states (user action pending) are not failures — retry is meaningless
-    if project.status in (ProjectStatus.CREATED, ProjectStatus.PLANNING, ProjectStatus.AWAITING_REVIEW, ProjectStatus.APPROVED, ProjectStatus.COMPLETED):
+    has_requirements = db.query(RequirementVersion).filter(RequirementVersion.project_id == project.id).count() > 0
+    # Legitimate waiting states (user action pending, or done) are not failures
+    if project.status in (ProjectStatus.AWAITING_REVIEW, ProjectStatus.APPROVED, ProjectStatus.COMPLETED):
         raise HTTPException(status_code=409, detail=f"Retry is only available for failed, cancelled, or interrupted workflows (current: {project.status.value})")
+    if project.status == ProjectStatus.CREATED and not has_requirements:
+        raise HTTPException(status_code=409, detail="Submit a requirement first — there is nothing to analyze yet")
     if project.status not in (ProjectStatus.FAILED, ProjectStatus.CANCELLED):
-        # Stuck recovery: a non-terminal state with no active job lease means the worker
-        # was interrupted (crash/restart) mid-job — safe to resume, regeneration is idempotent
-        if wf.job_id:
+        # An outstanding lease means a job was submitted and may still run (or sit in
+        # the queue) — unless no stage ever started AND nothing is marked running,
+        # in which case the trigger itself was lost (e.g. server died after 202).
+        stages = wf.stage_states or {}
+        nothing_started = not any(v == "running" or v == "completed" for v in stages.values())
+        if wf.job_id and not nothing_started:
             raise HTTPException(status_code=409, detail=f"A workflow job ({wf.job_id}) is still active; cancel it before retrying")
+        if wf.job_id and nothing_started:
+            audit(db, user.id, project.id, "stale_lease_cleared", f"job={wf.job_id}")
+            wf.job_id = None
+            db.commit()
     has_analysis = db.query(RequirementVersion).filter(RequirementVersion.project_id == project.id, RequirementVersion.analysis.isnot(None)).count() > 0
     has_plan = db.query(PlanVersion).filter(PlanVersion.project_id == project.id).count() > 0
     approved = project.approved_prototype_version is not None

@@ -66,7 +66,10 @@ class Project(Base):
     reviews = relationship("ReviewRecord", back_populates="project", cascade="all, delete-orphan")
     security_records = relationship("SecurityRecord", back_populates="project", cascade="all, delete-orphan")
     events = relationship("ProjectEvent", back_populates="project", cascade="all, delete-orphan")
-    audit_logs = relationship("AuditLog", back_populates="project", cascade="all, delete-orphan")
+    # Audit trail must SURVIVE project deletion: no delete cascade here. The DELETE
+    # endpoint nullifies audit_logs.project_id first, so the history is preserved
+    # (previously the cascade silently destroyed deletion evidence itself).
+    audit_logs = relationship("AuditLog", back_populates="project")
     workflow = relationship("WorkflowState", back_populates="project", uselist=False, cascade="all, delete-orphan")
 
 

@@ -13,6 +13,9 @@ TMP = Path(tempfile.mkdtemp(prefix="agentforge_test_"))
 os.environ["DATABASE_URL"] = f"sqlite:///{(TMP / 'test.db').as_posix()}"
 os.environ["REDIS_URL"] = "fakeredis://"
 os.environ["LLM_PROVIDER"] = "mock"
+os.environ["LLM_PRIMARY_PROVIDER"] = "mock"
+os.environ["LLM_FALLBACK_PROVIDER"] = ""   # disable live fallback in tests — mock handles all tasks
+os.environ["LLM_FALLBACK_MODEL"] = ""
 os.environ["WORKER_MODE"] = "sync"
 os.environ["SECRET_KEY"] = "test-secret-key"
 os.environ["APP_ENV"] = "test"
@@ -27,8 +30,14 @@ sys.path.insert(0, str(BACKEND_DIR))
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from app.core.config import settings
 from app.core.database import reset_db  # noqa: E402
 from app.main import app  # noqa: E402
+
+settings.llm_primary_provider = "mock"
+settings.llm_provider = "mock"
+settings.llm_fallback_provider = ""
+settings.llm_fallback_model = ""
 
 HOSPITAL_REQUIREMENT = (
     "Build a Hospital Management System where patients can register, doctors can manage "

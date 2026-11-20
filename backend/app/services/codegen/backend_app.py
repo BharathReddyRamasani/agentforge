@@ -103,6 +103,8 @@ def generate_schemas_py(entities: list[dict], app_name: str) -> str:
         create_fields = []
         out_fields = ["    id: int"]
         for fname, ftype in entity.get("fields", []):
+            if fname.lower() == "id":
+                continue
             py_t = _py_type(ftype)
             default = _py_default(ftype)
             if fname in ("password_hash", "password"):

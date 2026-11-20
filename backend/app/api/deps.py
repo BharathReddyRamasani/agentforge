@@ -59,14 +59,21 @@ def get_current_user(
     return _user_from_token(credentials.credentials if credentials else None, db)
 
 
+PREVIEW_COOKIE = "agentforge_preview"
+
+
 def get_current_user_flexible(request: Request, db: Session = Depends(get_db)) -> User:
-    """Accept a Bearer header OR a ?token= query parameter (needed for iframe/SSE/downloads)."""
+    """Accept a Bearer header, a ?token= query parameter (iframe/download/SSE links),
+    or the preview cookie (set when a preview index page loads with a valid token,
+    so same-origin sub-asset requests authenticate without leaking tokens into URLs)."""
     token = None
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
         token = auth[7:].strip()
     if not token:
         token = request.query_params.get("token")
+    if not token:
+        token = request.cookies.get(PREVIEW_COOKIE)
     return _user_from_token(token, db)
 
 

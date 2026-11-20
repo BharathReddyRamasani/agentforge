@@ -55,20 +55,47 @@ def _recover_stale_job_leases() -> None:
     Clear it so cancel/retry report truthfully and interrupted workflows become
     resumable via /retry. Running stages keep their labels; the retry endpoint
     resets stale 'running' markers when resuming.
+
+    Special case with proof of loss: a CREATED project holding a lease with zero
+    stage progress and a submitted requirement can only mean the analyze trigger
+    fired and died with the old process (the UI auto-triggers analyze on creation).
+    Re-enqueue it automatically instead of stranding the project at 0% forever.
     """
-    from app.models.project import WorkflowState
+    from app.models.artifacts import RequirementVersion
+    from app.models.project import Project, ProjectStatus, WorkflowState
 
     db = SessionLocal()
     try:
         stale = db.query(WorkflowState).filter(WorkflowState.job_id.isnot(None)).all()
+        candidates: list[int] = []
         for wf in stale:
             logger.warning(
                 "clearing stale job lease from previous process",
                 extra={"event": "lease_recovered", "project_id": wf.project_id, "error": wf.job_id},
             )
+            project = db.get(Project, wf.project_id)
+            stages = wf.stage_states or {}
+            if (
+                project is not None
+                and project.status == ProjectStatus.CREATED
+                and not any(v == "running" or v == "completed" for v in stages.values())
+                and db.query(RequirementVersion).filter(RequirementVersion.project_id == project.id).count() > 0
+            ):
+                candidates.append(project.id)
             wf.job_id = None
         if stale:
             db.commit()
+        from app.api.projects import _trigger
+
+        for pid in candidates:
+            project = db.get(Project, pid)
+            if project is None:
+                continue
+            _trigger(db, project, "analyze")
+            logger.warning(
+                "auto-resumed lost analyze trigger after restart",
+                extra={"event": "trigger_recovered", "project_id": pid},
+            )
     finally:
         db.close()
 

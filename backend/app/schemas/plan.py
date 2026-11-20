@@ -33,9 +33,14 @@ class PlanPhase(BaseModel):
 
 
 class AppStack(BaseModel):
+    language: str = "Python 3.11+"
     frontend: str = "React + TypeScript + Tailwind CSS"
     backend: str = "Python FastAPI + SQLAlchemy"
     database: str = "PostgreSQL"
+    ml_framework: str = ""
+    data_processing: str = ""
+    vector_store: str = ""
+    containerization: str = "Docker + docker-compose"
 
 
 class FullApplicationPlan(BaseModel):

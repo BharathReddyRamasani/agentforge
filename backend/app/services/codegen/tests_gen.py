@@ -18,7 +18,7 @@ _SAMPLE_VALUES = {
 def _payload_str(entity: dict) -> str:
     parts = []
     for fname, ftype in entity.get("fields", []):
-        if fname in ("password_hash", "password") or fname.endswith("_id"):
+        if fname in ("password_hash", "password") or fname.endswith("_id") or fname.lower() == "id":
             continue
         parts.append(f'"{fname}": {_SAMPLE_VALUES.get(ftype, 1)!r}')
     return ", ".join(parts)

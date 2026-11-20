@@ -43,7 +43,23 @@ export function AnalysisView({ projectId }: { projectId: number }) {
     void load();
   }, [load, workflow?.status]);
 
-  const analyzing = workflow?.status === "ANALYZING" && !analysis;
+  const analyzing = workflow?.status === "ANALYZING";
+  const fresh = !analysis && workflow?.status === "CREATED";
+
+  const start = async () => {
+    const token = getToken();
+    if (!token) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.analyze(token, projectId);
+      await refreshWorkflow(token, projectId);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Failed to start analysis");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const proceed = async () => {
     const token = getToken();
@@ -64,9 +80,18 @@ export function AnalysisView({ projectId }: { projectId: number }) {
     <div>
       <h2 className="text-lg font-bold text-slate-900">Requirement Analysis</h2>
       <p className="mb-4 text-sm text-slate-500">AI has analyzed your requirements and extracted key information.</p>
-      {analyzing || (!analysis && ["ANALYZING", "CREATED"].includes(workflow?.status ?? "")) ? (
+      {analyzing && !analysis ? (
         <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-8">
           <Spinner /> <p className="text-sm text-slate-600">AI agents are analyzing your requirements…</p>
+        </div>
+      ) : fresh ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
+          <p className="font-semibold text-slate-800">Requirement captured — analysis has not started yet.</p>
+          <p className="mt-1 text-sm text-slate-500">Kick off the Requirement Analysis Agent when ready.</p>
+          {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+          <button onClick={() => void start()} disabled={busy} className="mt-4 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60">
+            {busy && <Spinner className="text-white" />} Start Requirement Analysis
+          </button>
         </div>
       ) : !analysis ? (
         <EmptyState title="No analysis yet" />
@@ -76,8 +101,44 @@ export function AnalysisView({ projectId }: { projectId: number }) {
           <div className="mt-4 grid gap-4">
             {tab === "Overview" && (
               <>
+                <SectionCard title="Universal Project Classification">
+                  <div className="flex flex-wrap items-center gap-2 mb-3">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 border border-indigo-200 px-3 py-1 text-xs font-semibold text-indigo-700">
+                      <span className="h-1.5 w-1.5 rounded-full bg-indigo-600 animate-pulse" />
+                      {analysis.is_hybrid && analysis.hybrid_label ? `Hybrid: ${analysis.hybrid_label}` : (analysis.project_category || "Web Application Development")}
+                    </span>
+                    {analysis.secondary_categories?.slice(0, 2).map((sec) => (
+                      <span key={sec} className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs text-slate-600 border border-slate-200">
+                        {sec}
+                      </span>
+                    ))}
+                  </div>
+                  {analysis.technical_capabilities && analysis.technical_capabilities.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {analysis.technical_capabilities.map((cap) => (
+                        <span key={cap} className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 border border-emerald-200">
+                          ✓ {cap}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </SectionCard>
                 <SectionCard title="Project Overview"><p className="text-sm text-slate-700">{analysis.purpose}</p></SectionCard>
                 <SectionCard title="Core Value Proposition"><p className="text-sm text-slate-700">{analysis.core_value_proposition}</p></SectionCard>
+                {analysis.clarification_questions && analysis.clarification_questions.length > 0 && (
+                  <SectionCard title="Clarification Inquiries & Missing Information">
+                    <div className="space-y-2 text-sm text-slate-600">
+                      <p className="text-xs text-amber-700 font-medium">AgentForge identified the following architectural decisions to validate during prototype exploration:</p>
+                      <ul className="space-y-1.5">
+                        {analysis.clarification_questions.map((q, idx) => (
+                          <li key={idx} className="flex items-start gap-2 text-xs text-slate-700">
+                            <span className="text-amber-500 font-bold">?</span> {q}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </SectionCard>
+                )}
               </>
             )}
             {tab === "User Roles" && (

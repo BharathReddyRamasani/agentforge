@@ -24,7 +24,7 @@ class OpenCodeZenProvider(BaseLLMProvider):
     ):
         super().__init__()
         cfg = PROVIDERS[self.name]
-        self.api_key = api_key or settings.opencode_zen_api_key or settings.llm_api_key
+        self.api_key = api_key if api_key is not None else (settings.opencode_zen_api_key or settings.llm_api_key)
         self.base_url = (base_url or settings.opencode_zen_base_url or cfg.default_base_url).rstrip("/")
         self.model = model or settings.llm_model or cfg.default_model
         self.capability = resolve_capability(self.name, self.model)
