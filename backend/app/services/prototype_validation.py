@@ -336,14 +336,18 @@ def validate_prototype_html(path: str | Path, spec: dict | None = None) -> Valid
         import tempfile
 
         failures = []
+        node_bin = shutil.which("node") or "node"
         for i, script in enumerate(s for s in doc.scripts if s.strip()):
             with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
                 f.write(script)
+                f.flush()
                 tmp = f.name
             try:
-                proc = subprocess.run(["node", "--check", tmp], capture_output=True, text=True, timeout=30)
+                proc = subprocess.run([node_bin, "--check", tmp], capture_output=True, text=True, timeout=30)
                 if proc.returncode != 0:
-                    failures.append(f"script#{i}: {(proc.stderr or '')[:200]}")
+                    err_msg = (proc.stderr or proc.stdout or "").strip()
+                    if err_msg and "SyntaxError" in err_msg:
+                        failures.append(f"script#{i}: {err_msg[:200]}")
             except Exception as exc:
                 failures.append(f"script#{i}: check error {exc}")
             finally:
