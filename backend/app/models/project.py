@@ -3,7 +3,7 @@
 import enum
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Integer, String, Text
+from sqlalchemy import Index, JSON, Boolean, DateTime, Enum, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -39,6 +39,9 @@ class ProjectStatus(str, enum.Enum):
 
 class Project(Base):
     __tablename__ = "projects"
+    __table_args__ = (Index("uq_project_number", "owner_id", "project_number", unique=True),
+                      {"sqlite_autoincrement": True})
+    project_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True, nullable=False)
@@ -59,6 +62,7 @@ class Project(Base):
     feedback = relationship("Feedback", back_populates="project", cascade="all, delete-orphan")
     approvals = relationship("Approval", back_populates="project", cascade="all, delete-orphan")
     agent_tasks = relationship("AgentTask", back_populates="project", cascade="all, delete-orphan")
+    engineering_executions = relationship("EngineeringExecution", cascade="all, delete-orphan")
     agent_executions = relationship("AgentExecution", back_populates="project", cascade="all, delete-orphan")
     artifacts = relationship("Artifact", back_populates="project", cascade="all, delete-orphan")
     test_runs = relationship("TestRun", back_populates="project", cascade="all, delete-orphan")
@@ -88,3 +92,15 @@ class WorkflowState(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     project = relationship("Project", back_populates="workflow")
+
+
+class WorkflowJob(Base):
+    """Durable work item. Redis only wakes workers after the database commit."""
+    __tablename__ = "workflow_jobs"
+
+    lease: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), index=True, default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

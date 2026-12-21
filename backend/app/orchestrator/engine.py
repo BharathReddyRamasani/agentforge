@@ -25,18 +25,26 @@ from app.agents import (
     SecurityAgent,
     TestingAgent,
 )
+from app.agents.builders import RejectedEdits
+from app.agents.llm.base import LLMError
+from app.orchestrator.recovery import schedule
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.logging import get_logger
 from app.models.artifacts import Artifact, Feedback, PlanVersion, Prototype, RequirementVersion
-from app.models.project import Project, ProjectStatus, WorkflowState
+from app.models.project import Project, ProjectStatus, WorkflowJob, WorkflowState
 from app.models.user import utcnow
 from app.orchestrator import events as ev
+from app.orchestrator.harness import EngineeringHarness, digest as package_digest
 from app.orchestrator.state import InvalidTransitionError, STAGE_WEIGHTS, get_or_create_workflow, transition
 from app.rag.pipeline import rag_pipeline
 from app.services import packaging, workspace
+from app.services.opencode.adapter import OpenCodeExecutionAdapter, verify_workspace
+from app.services.opencode.runtime import Cancelled
 from app.tools.frontend_build import build_frontend
 from app.tools.git_tool import GitTool
+from app.tools.isolated import source_payload
+from app.services.codegen import records
 
 logger = get_logger("agentforge.orchestrator")
 
@@ -87,6 +95,7 @@ class WorkflowRunner:
         job_type = job.get("job_type")
         params = job.get("params", {}) or {}
         lease = job.get("lease")
+        deferred = False
         db: Session = self.db_factory()
         try:
             project = db.get(Project, project_id)
@@ -94,7 +103,7 @@ class WorkflowRunner:
                 logger.error("job references unknown project", extra={"project_id": project_id})
                 return
             wf = get_or_create_workflow(db, project)
-            if lease is not None and wf.job_id is not None and wf.job_id != lease:
+            if lease is not None and wf.job_id != lease:
                 logger.info("superseded job ignored", extra={"project_id": project_id, "event": job_type})
                 return
             self._check_cancel(db, project, wf)
@@ -102,21 +111,23 @@ class WorkflowRunner:
                 self._run_analyze(db, project, wf)
             elif job_type == "plan":
                 self._run_plan(db, project, wf)
-            elif job_type == "prototype":
-                self._run_prototype(db, project, wf)
+            elif job_type == "prototype" or (job_type == "feedback" and params.get("candidate_id")):
+                self._run_prototype(db, project, wf, params.get("candidate_id"))
             elif job_type == "feedback":
                 self._run_feedback(db, project, wf, params)
             elif job_type == "engineering":
                 self._run_engineering(db, project, wf)
             else:
                 raise WorkflowFailedError(f"Unknown job type: {job_type}")
-        except WorkflowCancelledError:
+        except (WorkflowCancelledError, Cancelled):
             try:
                 db.rollback()
                 project = db.get(Project, project_id)
                 if project is not None:
                     wf = get_or_create_workflow(db, project)
-                    self._mark_cancelled(db, project, wf)
+                    db.refresh(wf)
+                    if lease is None or wf.job_id == lease:
+                        self._mark_cancelled(db, project, wf)
             except Exception:
                 logger.exception("cancel handling crashed", extra={"project_id": project_id})
         except Exception as exc:
@@ -129,16 +140,29 @@ class WorkflowRunner:
                 project = db.get(Project, project_id)
                 if project is not None:
                     wf = get_or_create_workflow(db, project)
-                    self._fail(db, project, wf, f"{job_type} failed: {exc}")
+                    db.refresh(wf)
+                    if lease is None or wf.job_id == lease:
+                        record = db.get(WorkflowJob, lease) if lease else None
+                        if wf.cancel_requested:
+                            self._mark_cancelled(db, project, wf)
+                        elif (isinstance(exc, LLMError) and record and record.status == "running"
+                              and (job_type in ("analyze", "plan", "prototype")
+                                   or (job_type == "feedback" and record.params.get("candidate_id")))):
+                            deferred = schedule(db, wf, record, exc, release=True)
+                            if not deferred:
+                                self._fail(db, project, wf, f"{job_type} failed: {exc}")
+                        else:
+                            self._fail(db, project, wf, f"{job_type} failed: {exc}")
             except Exception:
                 logger.exception("failure handling crashed", extra={"project_id": project_id})
         finally:
             # Release the job lease so cancel/retry report truthfully afterwards —
             # but never clear a NEWER lease (a retriggered job owns it now).
             try:
-                wf = db.query(WorkflowState).filter(WorkflowState.project_id == project_id).first()
-                if wf is not None and wf.job_id and (lease is None or wf.job_id == lease):
-                    wf.job_id = None
+                if lease is not None and not deferred:
+                    db.query(WorkflowState).filter_by(project_id=project_id, job_id=lease).update(
+                        {WorkflowState.job_id: None}, synchronize_session=False,
+                    )
                     db.commit()
             except Exception:
                 pass
@@ -186,6 +210,8 @@ class WorkflowRunner:
 
     def _fail(self, db: Session, project: Project, wf: WorkflowState, message: str) -> None:
         wf.last_error = message[:2000]
+        wf.stage_states = {stage: "failed" if state == "running" else state
+                           for stage, state in (wf.stage_states or {}).items()}
         try:
             if project.status != ProjectStatus.FAILED:
                 transition(db, project, ProjectStatus.FAILED)
@@ -214,7 +240,9 @@ class WorkflowRunner:
         content = req.content if req else (project.description or "")
         if not content.strip():
             raise WorkflowFailedError("No requirement text found for analysis")
-        agent = RequirementAnalysisAgent()
+        if req:
+            rag_pipeline.index_artifact(project.id, "requirement", req.id, req.version, "analyze", "user", content)
+        agent = RequirementAnalysisAgent(provider=records.parse(content))
         result = agent.run(db, project, {"requirement": content, "project_name": project.name})
         data = json.loads(result.model_dump_json())
         if req is None:
@@ -257,8 +285,8 @@ class WorkflowRunner:
         analysis = (req.analysis or {}) if req else {}
         if not analysis:
             raise WorkflowFailedError("No requirement analysis found; run analysis first")
-        agent = PlanningAgent()
-        result = agent.run_initial(db, project, analysis)
+        agent = PlanningAgent(provider=records.for_plan(db, req))
+        result = agent.run_initial(db, project, analysis, requirement=req.content)
         data = json.loads(result.model_dump_json())
         version = db.query(PlanVersion).filter(PlanVersion.project_id == project.id).count() + 1
         db.add(PlanVersion(project_id=project.id, version=version, plan=data))
@@ -277,10 +305,12 @@ class WorkflowRunner:
         wf.state = "PROTOTYPE_BUILDING"
         db.commit()
 
-    def _run_prototype(self, db: Session, project: Project, wf: WorkflowState) -> None:
-        if project.status != ProjectStatus.PROTOTYPE_BUILDING:
+    def _run_prototype(self, db: Session, project: Project, wf: WorkflowState, candidate_id=None) -> None:
+        if project.status == ProjectStatus.PLAN_REVISION:
+            transition(db, project, ProjectStatus.PROTOTYPE_REBUILDING)
+        elif project.status != ProjectStatus.PROTOTYPE_REBUILDING:
             transition(db, project, ProjectStatus.PROTOTYPE_BUILDING)
-        wf.state = "PROTOTYPE_BUILDING"
+        wf.state = project.status.value
         db.commit()
         self._stage_start(db, project, wf, "prototype", "Prototype Build Agent started", agent="Product/UX & Prototype Agent")
         req = _latest_requirement(db, project.id)
@@ -289,17 +319,39 @@ class WorkflowRunner:
             raise WorkflowFailedError("No analyzed requirements found")
         if plan is None:
             raise WorkflowFailedError("No plan found; run planning first")
-        agent = PrototypeAgent()
-        spec, path = agent.build(db, project, req.analysis, plan.plan)
-        version = db.query(Prototype).filter(Prototype.project_id == project.id).count() + 1
-        proto = Prototype(
-            project_id=project.id, version=version, plan_version=plan.version,
-            requirements_version=req.version, spec=json.loads(spec.model_dump_json()),
-            path=path, status="validating",
-        )
-        db.add(proto)
-        db.commit()
+        agent = PrototypeAgent(provider=records.for_plan(db, req, plan))
+        job = db.get(WorkflowJob, wf.job_id) if wf.job_id else None
+        if job:
+            versions = [req.version, plan.version]
+            if job.params.get("prototype_inputs", versions) != versions:
+                raise WorkflowFailedError("Prototype inputs changed during provider recovery")
+            job.params = {**job.params, "prototype_inputs": versions}
+            db.commit()
+        if candidate_id:
+            from app.schemas.prototype import WorkingPrototype
+            proto = _latest_prototype(db, project.id)
+            if (not proto or proto.id != candidate_id or proto.status not in ("validating", "needs_attention")
+                    or proto.plan_version != plan.version or proto.requirements_version != req.version):
+                raise WorkflowFailedError("Prototype checkpoint no longer matches the current inputs")
+            version, path = proto.version, proto.path
+            spec = WorkingPrototype.model_validate(proto.spec)
+        else:
+            version = db.query(Prototype).filter(Prototype.project_id == project.id).count() + 1
+            revision = {}
+            if plan.feedback and plan.revision_of:
+                prior = (db.query(Prototype).filter_by(project_id=project.id, plan_version=plan.revision_of,
+                         requirements_version=req.version).order_by(Prototype.version.desc()).first())
+                revision = {"feedback": plan.feedback, "previous": prior.spec if prior else None}
+            spec, path = agent.build(db, project, req.analysis, plan.plan, req.content, version=version, **revision)
+            proto = Prototype(
+                project_id=project.id, version=version, plan_version=plan.version,
+                requirements_version=req.version, spec=json.loads(spec.model_dump_json()),
+                path=path, status="validating",
+            )
+            db.add(proto)
+            db.commit()
         self._validate_prototype(db, project, proto, version, f"prototype_v{version}")
+        spec = type(spec).model_validate(proto.spec)
         agent.record_artifact(db, project, version, path)
         rag_pipeline.index_artifact(
             project.id, "prototype", proto.id, version, "prototype", "prototype_build",
@@ -318,20 +370,28 @@ class WorkflowRunner:
         feedback_text = str(params.get("feedback", "")).strip()
         if not feedback_text:
             raise WorkflowFailedError("Empty feedback text")
-        if project.status not in (ProjectStatus.AWAITING_REVIEW, ProjectStatus.CHANGES_REQUESTED):
+        resuming = project.status in (ProjectStatus.FAILED, ProjectStatus.CANCELLED, ProjectStatus.PLAN_REVISION)
+        if not resuming and project.status not in (ProjectStatus.AWAITING_REVIEW, ProjectStatus.CHANGES_REQUESTED):
             raise WorkflowFailedError(f"Feedback is only accepted while a prototype awaits review (current: {project.status.value})")
         proto = _latest_prototype(db, project.id)
         req = _latest_requirement(db, project.id)
         plan = _latest_plan(db, project.id)
         if proto is None or req is None or plan is None:
             raise WorkflowFailedError("Prototype loop artifacts are incomplete")
-        fb = Feedback(project_id=project.id, prototype_version=proto.version, content=feedback_text)
-        db.add(fb)
+        fb = db.get(Feedback, params["feedback_id"]) if params.get("feedback_id") else None
+        if resuming and (not fb or fb.addressed_in_plan_version is not None or project.approved_prototype_version):
+            raise WorkflowFailedError("No pending feedback for this revision")
+        if fb is None:
+            fb = Feedback(project_id=project.id, prototype_version=proto.version, content=feedback_text)
+            db.add(fb)
+        if fb.project_id != project.id or fb.prototype_version != proto.version:
+            raise WorkflowFailedError("The feedback belongs to another review version")
         db.commit()
         rag_pipeline.index_artifact(project.id, "feedback", fb.id, proto.version, "prototype", "user_feedback", f"User feedback on prototype v{proto.version}: {feedback_text}", {"prototype_version": proto.version})
-        transition(db, project, ProjectStatus.CHANGES_REQUESTED)
-        wf.state = "CHANGES_REQUESTED"
-        db.commit()
+        if project.status != ProjectStatus.PLAN_REVISION:
+            transition(db, project, ProjectStatus.CHANGES_REQUESTED)
+            wf.state = "CHANGES_REQUESTED"
+            db.commit()
         ev.emit_event(db, project.id, "changes_requested", stage="prototype", message="Change request received — revising plan")
 
         # Planning Agent revises the plan (no separate revision agent)
@@ -339,12 +399,13 @@ class WorkflowRunner:
         wf.state = "PLAN_REVISION"
         db.commit()
         self._stage_start(db, project, wf, "plan", "Planning Agent revising plan", agent="Planning Agent")
-        agent = PlanningAgent()
-        revised = agent.run_revision(db, project, req.analysis or {}, plan.plan, feedback_text)
+        previous_compiler = records.for_plan(db, req, plan)
+        compiler = previous_compiler.revise(feedback_text) if previous_compiler else None
+        agent = PlanningAgent(provider=compiler)
+        revised = agent.run_revision(db, project, req.analysis or {}, plan.plan, feedback_text, requirement=req.content)
         revised_data = json.loads(revised.model_dump_json())
         new_version = plan.version + 1
         db.add(PlanVersion(project_id=project.id, version=new_version, plan=revised_data, revision_of=plan.version, feedback=feedback_text))
-        db.commit()
         fb.addressed_in_plan_version = new_version
         db.commit()
         rag_pipeline.index_artifact(project.id, "plan", 0, new_version, "plan", "plan_revision", f"Revised plan v{new_version}: {revised_data.get('revision_notes', '')}", {"version": new_version, "revision_of": plan.version})
@@ -357,9 +418,14 @@ class WorkflowRunner:
         wf.state = "PROTOTYPE_REBUILDING"
         db.commit()
         self._stage_start(db, project, wf, "prototype", "Rebuilding prototype from revised plan", agent="Product/UX & Prototype Agent")
-        build_agent = PrototypeAgent()
-        spec, path = build_agent.build(db, project, req.analysis or {}, revised_data)
+        job = db.get(WorkflowJob, wf.job_id) if wf.job_id else None
+        if job:
+            job.params = {**job.params, "prototype_inputs": [req.version, new_version]}
+            db.commit()
+        build_agent = PrototypeAgent(provider=compiler)
         new_proto_version = proto.version + 1
+        spec, path = build_agent.build(db, project, req.analysis or {}, revised_data, req.content,
+                                      previous=proto.spec, feedback=feedback_text, version=new_proto_version)
         new_proto = Prototype(
             project_id=project.id, version=new_proto_version, plan_version=new_version,
             requirements_version=req.version, spec=json.loads(spec.model_dump_json()),
@@ -368,6 +434,7 @@ class WorkflowRunner:
         db.add(new_proto)
         db.commit()
         self._validate_prototype(db, project, new_proto, new_proto_version, f"prototype_v{new_proto_version}")
+        spec = type(spec).model_validate(new_proto.spec)
         build_agent.record_artifact(db, project, new_proto_version, path)
         rag_pipeline.index_artifact(
             project.id, "prototype", new_proto.id, new_proto_version, "prototype", "prototype_rebuild",
@@ -386,15 +453,100 @@ class WorkflowRunner:
         """Run the automated readiness gate. A prototype failing a mandatory check is
         NEVER presented as ready: the job fails with an actionable report instead."""
         from app.models.validation import PrototypeValidation
-        from app.services.prototype_validation import validate_prototype_html
+        from app.services.prototype_validation import validate_review_candidate
 
         ev.emit_event(db, project.id, "prototype_validating", stage="prototype", agent="Product/UX & Prototype Agent", message=f"Validating {label} (rendering + interaction checks)")
-        report = validate_prototype_html(proto.path, proto.spec if isinstance(proto.spec, dict) else {})
-        db.add(PrototypeValidation(project_id=project.id, prototype_version=version, verdict=report.verdict, checks=[c.dump() for c in report.checks]))
+        report = validate_review_candidate(proto.path, proto.spec if isinstance(proto.spec, dict) else {})
+        validation = PrototypeValidation(project_id=project.id, prototype_version=version,
+                                         verdict=report.verdict, checks=[c.dump() for c in report.checks])
+        db.add(validation)
+        if report.verdict != "pass":
+            # Preserve the original browser evidence if inference fails during repair.
+            proto.status = "needs_attention"
+            db.commit()
+        if report.verdict != "pass" and isinstance(proto.spec, dict) and "source" in proto.spec and not any(c.name == "validation_runtime" for c in report.checks):
+            from app.agents.prototype import PrototypeImplementationAgent
+            from app.schemas.prototype import WorkingPrototype
+            from app.services.codegen.working_prototype import html_digest, render_working_prototype
+
+            candidate = WorkingPrototype.model_validate(proto.spec)
+            requirement = db.query(RequirementVersion).filter_by(
+                project_id=project.id, version=proto.requirements_version).one()
+            plan = db.query(PlanVersion).filter_by(project_id=project.id, version=proto.plan_version).one()
+            if records.for_plan(db, requirement, plan):
+                raise WorkflowFailedError("Local prototype validation failed: " + report.summary()[:400])
+            author = PrototypeImplementationAgent(agent_name=PrototypeAgent.name)
+            wf = get_or_create_workflow(db, project)
+            job = db.get(WorkflowJob, wf.job_id) if wf.job_id else None
+            if job:
+                job.params = {**job.params, "candidate_id": proto.id}
+                db.commit()
+            first_attempt = job.params.get("repairs_done", 0) if job else 0
+            tried = {candidate.html_sha256 or html_digest(render_working_prototype(candidate.app_name, candidate.source))}
+            import re
+            counts = dict(job.params.get("repair_counts", {})) if job else {}
+            for attempt in range(first_attempt, 4):
+                match = re.search(r"preview module ([a-zA-Z0-9_-]+):", report.summary()) or re.search(
+                    r"Step [0-9]+: [a-z]+ target='([a-zA-Z0-9_-]+)'", report.summary())
+                target = match[1] if match else "unknown"
+                previous = counts.get(target, 0)
+                if previous >= 2:
+                    break
+                counts[target] = previous + 1
+                self._check_cancel(db, project, wf)
+                ev.emit_event(db, project.id, "prototype_repair", stage="prototype",
+                              message=f"Repairing browser journey failure (attempt {attempt + 1}): {report.summary()[:500]}")
+                proposed = author.implement(db, project, {
+                    "feedback": plan.feedback or "",
+                    "requirement": requirement.content, "prototype_scope": plan.plan["prototype_scope"],
+                    "repair_strategy": "patch" if previous == 0 else "rebuild",
+                    "previous_source": candidate.source.model_dump(),
+                    "journeys": [j.model_dump() for j in candidate.journeys],
+                    "browser_failure": report.summary(),
+                }, **({"job": job} if job and job.params.get("behavior_parts") else {}))
+                self._check_cancel(db, project, wf)
+                html = render_working_prototype(candidate.app_name, proposed)
+                digest = html_digest(html)
+                if digest in tried:
+                    ev.emit_event(db, project.id, "prototype_repair_unchanged", stage="prototype",
+                                  message="Repair repeated the same code. Keeping the existing browser result.")
+                    if job:
+                        job.params = {**job.params, "repairs_done": attempt + 1, "repair_counts": counts}
+                        db.commit()
+                    continue
+                tried.add(digest)
+                candidate.source = proposed
+                candidate.html_sha256 = digest
+                workspace.workspace_fs(project.id).write_file(f"prototype/v{version}/index.html", html)
+                proto.spec = candidate.model_dump(mode="json")
+                if job:
+                    job.params = {**job.params, "repairs_done": attempt + 1, "repair_counts": counts}
+                db.commit()
+                report = validate_review_candidate(proto.path, proto.spec)
+                if report.verdict == "pass" or any(c.name == "validation_runtime" for c in report.checks):
+                    break
+        self._check_cancel(db, project, get_or_create_workflow(db, project))
+        validation.verdict = report.verdict
+        validation.checks = [c.dump() for c in report.checks]
         proto.status = "ready" if report.verdict == "pass" else "needs_attention"
         db.commit()
         rag_pipeline.index_artifact(project.id, "prototype_validation", 0, version, "prototype", "prototype_validation", f"{label}: {report.verdict}. {report.summary()}", {"version": version, "verdict": report.verdict})
         if report.verdict != "pass":
+            if any(c.name == "validation_runtime" and c.status == "fail" for c in report.checks):
+                raise WorkflowFailedError(
+                    "Browser validation could not start. The prototype is saved. "
+                    "Restore Docker access and the sandbox image before retrying."
+                )
+            if any(c.name == "browser_journeys" and c.status == "fail" for c in report.checks):
+                import re
+                step = re.search(r"Step (\d+): (\w+) target='([a-zA-Z0-9_-]+)'", report.summary())
+                detail = (f"Step {step[1]} could not verify {step[3].replace('-', ' ').replace('_', ' ')}."
+                          if step else "A generated control used an undefined value."
+                          if "is not defined" in report.summary() else "A browser interaction did not pass.")
+                raise WorkflowFailedError(
+                    f"Prototype v{version} needs another revision. {detail} "
+                    "Your plan is saved. Retry the prototype to rebuild it with your changes."
+                )
             raise WorkflowFailedError(f"{label} failed mandatory prototype validation: {report.summary()}")
 
     # ------------------------------------------------- LOOP 2: engineering
@@ -407,25 +559,83 @@ class WorkflowRunner:
             raise WorkflowFailedError(
                 f"Full-scale engineering requires explicit prototype approval (current: {project.status.value})"
             )
+        verify_workspace(project.id)
         transition(db, project, ProjectStatus.ENGINEERING)
         wf.state = "ENGINEERING"
+        wf.last_error = None
+        wf.finished_at = None
+        wf.stage_states = {k: v for k, v in (wf.stage_states or {}).items() if k in ("analyze", "plan", "prototype")}
+        project.progress = STAGE_WEIGHTS["prototype"]
+        project.current_stage = "architecture"
         wf.started_at = wf.started_at or utcnow()
         db.commit()
         ev.emit_event(db, project.id, "engineering_started", stage="architecture", message="Approved prototype accepted — autonomous engineering started", owner_id=project.owner_id, notify=True)
 
-        req = _latest_requirement(db, project.id)
-        plan = _latest_plan(db, project.id)
-        analysis = (req.analysis or {}) if req else {}
-        plan_data = plan.plan if plan else {}
+        approved = db.query(Prototype).filter_by(project_id=project.id, version=project.approved_prototype_version).one()
+        req = db.query(RequirementVersion).filter_by(project_id=project.id, version=approved.requirements_version).one()
+        plan = db.query(PlanVersion).filter_by(project_id=project.id, version=approved.plan_version).one()
+        analysis = req.analysis or {}
+        plan_data = plan.plan
+        rag_pipeline.index_artifact(project.id, "approval", approved.id, approved.version, "engineering", "approval",
+                                    f"Approved prototype v{approved.version}, plan v{plan.version}, requirement v{req.version}")
+        proto_summary = {
+            k: v for k, v in (approved.spec or {}).items()
+            if k != "source"
+        }
+        design_context = {"requirement": req.content, "analysis": analysis, "plan": plan_data, "approved_prototype": proto_summary}
         app_name = analysis.get("project_name") or project.name
         fs = workspace.workspace_fs(project.id)
+        compiler = records.for_plan(db, req, plan)
+        if compiler and approved.spec.get("journeys") != compiler.design().model_dump()["journeys"]:
+            compiler = None
+        harness = EngineeringHarness(db, wf, design_context, {
+            "prototype": approved.version, "requirements": req.version, "plan": plan.version,
+        }, record_compiler=compiler)
+        compiler = compiler if compiler is harness.compiler else None
+        harness.preflight(BackendAgent, FrontendAgent, DebuggingAgent)
+        if "source" in approved.spec or approved.spec.get("journeys"):
+            from app.services.codegen.working_prototype import html_digest
+
+            reviewed_html = fs.read_file(f"prototype/v{approved.version}/index.html")
+            digest = html_digest(reviewed_html)
+            if digest != approved.spec.get("html_sha256"):
+                raise WorkflowFailedError("Approved HTML no longer matches the reviewed version")
+            from app.schemas.prototype import JourneyDesign
+            try:
+                design = JourneyDesign.model_validate({"journeys": approved.spec.get("journeys")})
+            except ValueError as exc:
+                raise WorkflowFailedError("Approved prototype has invalid interaction steps") from exc
+            criteria = approved.spec.get("acceptance_criteria", [])
+            planned = plan_data.get("prototype_scope", {}).get("acceptance_criteria")
+            covered = {n for journey in design.journeys for n in journey.criteria}
+            if not criteria or (planned and criteria != planned) or covered != set(range(1, len(criteria) + 1)):
+                raise WorkflowFailedError("Approved journeys must cover every acceptance criterion")
+
+        # Clean stale generated source directories from earlier failed runs so orphaned files never pollute builds/tests.
+        import shutil as _shutil
+        app_dir_path = workspace.application_dir(project.id)
+        for stale_dir in ("backend", "frontend", "database", "tests", "deployment", "docs"):
+            _shutil.rmtree(app_dir_path / stale_dir, ignore_errors=True)
+        for stale_file in ("README.md",):
+            (app_dir_path / stale_file).unlink(missing_ok=True)
+
+        if approved.spec.get("journeys"):
+            fs.write_file("application/docs/approved-prototype.html", reviewed_html)
+            acceptance = {
+                "prototype_version": approved.version, "html_sha256": digest,
+                "plan_version": plan.version, "requirement_version": req.version,
+                "requirements": plan_data.get("requirement_delivery", []),
+                "criteria": approved.spec["acceptance_criteria"], "journeys": approved.spec["journeys"],
+            }
+            fs.write_file("application/docs/acceptance.json", json.dumps(acceptance, indent=2))
 
         # ---- Architecture
         transition(db, project, ProjectStatus.ARCHITECTURE)
         wf.state = "ARCHITECTURE"
         db.commit()
         self._stage_start(db, project, wf, "architecture", "Architecture Agent started", agent="Architecture Agent")
-        arch = ArchitectureAgent().run(db, project, {"analysis": analysis, "plan": plan_data})
+        architecture = ArchitectureAgent(provider=harness.compiler) if harness.compiler else ArchitectureAgent()
+        arch = architecture.run(db, project, design_context)
         arch_data = json.loads(arch.model_dump_json())
         packaging.ensure_artifact_files(project.id, {"architecture.json": json.dumps(arch_data, indent=2)})
         rag_pipeline.index_artifact(project.id, "architecture", 0, 1, "architecture", "architecture", f"Architecture: {arch_data.get('summary', '')} Modules: {', '.join(arch_data.get('modules', []))}", {})
@@ -435,19 +645,55 @@ class WorkflowRunner:
         # ---- Database
         transition(db, project, ProjectStatus.DATABASE_DEVELOPMENT)
         self._stage_start(db, project, wf, "database", "Database Agent started", agent="Database Agent")
-        db_agent = DatabaseAgent()
-        schema = db_agent.run(db, project, {"analysis": analysis, "plan": plan_data, "architecture": arch_data})
+        db_agent = DatabaseAgent(provider=harness.compiler) if harness.compiler else DatabaseAgent()
+        schema = db_agent.run(db, project, {**design_context, "architecture": arch_data})
         entities = [e.model_dump() for e in schema.entities]
-        db_agent.materialize(db, project, schema, app_name)
+        from app.services.codegen.database_sql import extract_journey_seed_users
+        extra_users = extract_journey_seed_users(approved.spec.get("journeys", []))
+        db_agent.materialize(db, project, schema, app_name, extra_users=extra_users)
         self._commit(project.id, "Database layer generated")
         self._stage_done(db, project, wf, "database", "Database schema and models generated", agent="Database Agent")
 
         # ---- Backend
         transition(db, project, ProjectStatus.BACKEND_DEVELOPMENT)
         self._stage_start(db, project, wf, "backend", "Backend Agent started", agent="Backend Agent")
-        backend_agent = BackendAgent()
-        backend_design = backend_agent.run(db, project, {"analysis": analysis, "plan": plan_data, "architecture": arch_data, "entities": entities})
-        backend_agent.materialize(db, project, entities, app_name)
+        from app.services.codegen.backend_app import generate_backend_files
+        from app.services.codegen.react_app import generate_frontend_files
+        backend_seed = generate_backend_files(entities, app_name)
+        seed_summary = {
+            s.entity: {"count": len(s.records), "sample": s.records[:2]}
+            for s in (getattr(schema, "seed_records", None) or [])
+            if s.records
+        }
+        backend_input = {
+            **design_context,
+            "architecture": arch_data,
+            "entities": entities,
+            "seed_summary": seed_summary,
+            "existing_scaffold_files": sorted(backend_seed.keys()),
+            "source_files": {"backend/main.py": backend_seed["backend/main.py"]},
+        }
+        for attempt in range(2):
+            backend_agent = harness.agent(BackendAgent, "backend", entities, rejected=bool(attempt))
+            backend_design = backend_agent.run(db, project, backend_input)
+            if backend_agent.use_opencode:
+                backend_design.edits = OpenCodeExecutionAdapter(db, project, backend_agent).assign(
+                    "backend", backend_seed,
+                    {**design_context, "design": backend_design.model_dump(exclude={"edits"}), "entities": entities},
+                    ("backend",),
+                )
+            if backend_agent.provider.name != "mock" and not backend_design.edits:
+                raise WorkflowFailedError("Backend design did not implement any approved business behavior")
+            harness.checkpoint()
+            try:
+                backend_agent.materialize(db, project, entities, app_name, edits=backend_design.edits)
+                break
+            except RejectedEdits as edit_err:
+                if attempt or backend_agent.use_opencode:
+                    raise
+                backend_input = {**backend_input,
+                    "edit_error": f"{edit_err}. Use 1-route-at-a-time verbatim before/after edits copied directly from source_files, never duplicating existing CRUD routes, and anchor any new routes right above '_frontend_dist = Path(__file__)'.",
+                }
         rag_pipeline.index_artifact(project.id, "backend_design", 0, 1, "backend", "backend_design", json.dumps([e.model_dump() for e in backend_design.endpoints])[:4000], {})
         self._commit(project.id, "Backend API generated")
         self._stage_done(db, project, wf, "backend", "Backend API generated", agent="Backend Agent")
@@ -455,19 +701,92 @@ class WorkflowRunner:
         # ---- Frontend (React + Vite + TypeScript sources, then build harness loop)
         transition(db, project, ProjectStatus.FRONTEND_DEVELOPMENT)
         self._stage_start(db, project, wf, "frontend", "Frontend Agent started", agent="Frontend Agent")
-        frontend_agent = FrontendAgent()
         tagline = str(analysis.get("core_value_proposition", ""))[:120]
-        approved_theme: dict = {}
-        latest_proto = _latest_prototype(db, project.id)
-        if latest_proto is not None and isinstance(latest_proto.spec, dict):
-            approved_theme = latest_proto.spec.get("theme", {}) or {}
-        frontend_agent.run(db, project, {"analysis": analysis, "plan": plan_data, "architecture": arch_data, "entities": entities})
-        frontend_agent.materialize(db, project, entities, app_name, tagline=tagline, theme=approved_theme)
+        approved_theme = approved.spec.get("theme", {}) or {}
+        frontend_seed = generate_frontend_files(entities, app_name, tagline, approved_theme)
+        # Extract the actual compiled backend route signatures and schemas so the SPA matches query params & payloads verbatim.
+        try:
+            backend_main_src = fs.read_file("application/backend/main.py")
+            backend_schemas_src = fs.read_file("application/backend/schemas.py")
+        except Exception:
+            backend_main_src = ""
+            backend_schemas_src = ""
+        route_lines = [
+            f"{lines[idx - 1].strip()} -> {lines[idx].strip()}"
+            for lines in [backend_main_src.splitlines()]
+            for idx in range(1, len(lines))
+            if lines[idx - 1].lstrip().startswith(("@app.", "@router."))
+        ]
+        has_anonymous_journeys = any(
+            (j.get("session") or "authenticated") == "anonymous"
+            for j in approved.spec.get("journeys", [])
+        )
+        frontend_input = {
+            **design_context,
+            "architecture": arch_data,
+            "entities": entities,
+            "seed_summary": seed_summary,
+            "has_anonymous_journeys": has_anonymous_journeys,
+            "backend_contract": [ep.model_dump() for ep in backend_design.endpoints],
+            "backend_routes": route_lines,
+            "backend_schemas": backend_schemas_src[:3500],
+            "existing_scaffold_files": sorted(frontend_seed.keys()),
+            "ui_primitives_in_components_ui": [
+                "Button", "Card", "StatCard", "Badge", "Modal", "ConfirmModal",
+                "Toast", "SearchInput", "EmptyState", "Spinner",
+            ],
+            "source_files": {
+                path: frontend_seed[path]
+                for path in (
+                    "frontend/src/App.tsx",
+                    "frontend/src/api/client.ts",
+                    "frontend/src/entities.ts",
+                    "frontend/src/context/AuthContext.tsx",
+                    "frontend/src/components/Layout.tsx",
+                    "frontend/src/pages/Dashboard.tsx",
+                    "frontend/src/pages/Login.tsx",
+                )
+            },
+        }
+        for attempt in range(2):
+            frontend_agent = harness.agent(FrontendAgent, "frontend", entities, rejected=bool(attempt))
+            frontend_design = frontend_agent.run(db, project, frontend_input)
+            if frontend_agent.use_opencode:
+                frontend_design.edits = OpenCodeExecutionAdapter(db, project, frontend_agent).assign(
+                    "frontend", frontend_seed,
+                    {**design_context, "design": frontend_design.model_dump(exclude={"edits"}),
+                     "backend_routes": route_lines, "backend_schemas": backend_schemas_src},
+                    ("frontend",),
+                )
+            if frontend_agent.provider.name != "mock" and not frontend_design.edits:
+                raise WorkflowFailedError("Frontend design did not implement the approved user journey")
+            harness.checkpoint()
+            try:
+                frontend_agent.materialize(db, project, entities, app_name, tagline=tagline, theme=approved_theme, edits=frontend_design.edits)
+                break
+            except RejectedEdits as edit_err:
+                if attempt or frontend_agent.use_opencode:
+                    raise
+                frontend_input = {**frontend_input,
+                    "edit_error": f"{edit_err}. Use short verbatim 3-20 line before excerpts copied directly from source_files, or before='' for complete new/replacement files; reuse existing ui.tsx/AuthContext.tsx/Login.tsx/Register.tsx.",
+                }
         self._commit(project.id, "Frontend (React + Vite + TypeScript) generated")
 
         # Build->fix->rebuild loop (bounded): the generated app must actually compile.
         # Sub-stage progress is streamed as events so long npm/vite runs never look frozen.
         app_root = workspace.application_dir(project.id)
+
+        def repair(debugging, diagnosis, assignment, failure, folders):
+            harness.checkpoint()
+            if debugging.use_opencode:
+                diagnosis.edits = OpenCodeExecutionAdapter(db, project, debugging).assign(
+                    assignment, source_payload(app_root, folders)["files"],
+                    {"diagnosis": diagnosis.root_cause, "failure": failure[-4000:],
+                     "approved_prototype": proto_summary}, folders,
+                )
+            changed = debugging.repair(db, project, diagnosis, entities, app_name, tagline=tagline, theme=approved_theme)
+            if changed == []:
+                raise WorkflowFailedError("Repair produced no source changes. " + failure[-500:])
 
         def _build_phase(info: dict) -> None:
             phase, event = info.get("phase", "?"), info.get("event", "?")
@@ -486,12 +805,12 @@ class WorkflowRunner:
         try:
             build = build_frontend(app_root, on_phase=_build_phase, should_cancel=_should_cancel)
             build_iter = 1
-            max_builds = 2
-            while not build.ok and build_iter <= max_builds:
+            max_builds = 1 if compiler else 3
+            while not build.ok and not compiler and build_iter < max_builds:
                 ev.emit_event(db, project.id, "build_failed", stage="frontend", agent="Debugging Agent", message=f"Frontend build failed (iteration {build_iter}) — debugging", status="error")
-                debugging = DebuggingAgent()
-                diagnosis = debugging.run(db, project, {"failure_output": build.output[-4000:], "summary": f"vite build iteration {build_iter}"})
-                debugging.apply_fix(db, project, entities, app_name, "frontend", tagline=tagline, theme=approved_theme)
+                debugging = harness.agent(DebuggingAgent, f"build-fix-{build_iter}", entities)
+                diagnosis = debugging.run(db, project, {"source_files": source_payload(app_root, ("frontend",))["files"], "failure_output": build.output[-4000:], "summary": f"vite build iteration {build_iter}"})
+                repair(debugging, diagnosis, f"build-fix-{build_iter}", build.output, ("frontend",))
                 debugging.record(db, project, f"build-{uuid.uuid4().hex[:8]}", build_iter, diagnosis)
                 self._commit(project.id, f"Frontend build fix iteration {build_iter}")
                 build = build_frontend(app_root, on_phase=_build_phase, should_cancel=_should_cancel)
@@ -507,9 +826,16 @@ class WorkflowRunner:
         # ---- Integration
         transition(db, project, ProjectStatus.INTEGRATION)
         self._stage_start(db, project, wf, "integration", "Integration Agent started", agent="Integration Agent")
-        integration = IntegrationAgent().run(db, project, {"analysis": analysis, "architecture": arch_data, "entities": entities})
-        if integration.api_connectivity == "fail":
-            raise WorkflowFailedError(f"Integration contract check failed: {'; '.join(integration.issues_fixed[:5])}")
+        integration_agent = IntegrationAgent(provider=compiler)
+        integration = integration_agent.run(db, project, {
+            "analysis": analysis, "architecture": arch_data, "entities": entities,
+            "source_files": source_payload(app_root, ("backend", "frontend"))["files"],
+        })
+        failures = [key for key in ("api_connectivity", "data_flow", "auth_flow")
+                    if getattr(integration, key).strip().lower() != "pass"]
+        failures.extend(c.detail or c.area for c in integration.checks if c.status.strip().lower() == "fail")
+        if failures:
+            raise WorkflowFailedError(f"Integration contract check failed: {'; '.join(failures[:5])}")
         packaging.ensure_artifact_files(project.id, {"integration.json": integration.model_dump_json(indent=2)})
         self._commit(project.id, "Integration verified")
         self._stage_done(db, project, wf, "integration", "Frontend/backend integration verified", agent="Integration Agent")
@@ -517,22 +843,26 @@ class WorkflowRunner:
         # ---- Testing + Debugging loop (bounded)
         transition(db, project, ProjectStatus.TESTING)
         self._stage_start(db, project, wf, "testing", "Testing Agent started", agent="Testing Agent")
-        testing = TestingAgent()
+        testing = TestingAgent(provider=harness.compiler) if harness.compiler else TestingAgent()
         endpoints = [e.model_dump() for e in arch.api_endpoints]
-        testing.run(db, project, {"analysis": analysis, "entities": entities, "endpoints": endpoints, "app_name": app_name})
-        testing.write_tests(db, project, entities, app_name)
+        from app.services.codegen.tests_gen import generate_tests_files
+
+        test_design = testing.run(db, project, {**design_context, "entities": entities, "endpoints": endpoints,
+            "app_name": app_name, "baseline_tests": generate_tests_files(entities, app_name),
+            "backend_source": source_payload(app_root, ("backend",))["files"]})
+        testing.write_tests(db, project, entities, app_name, test_design)
         run_id = uuid.uuid4().hex[:12]
         iteration = 1
         suite = testing.run_tests(db, project, run_id, iteration)
         rag_pipeline.index_artifact(project.id, "test_results", 0, iteration, "testing", "test_run", f"Test run {run_id} iteration {iteration}: {suite.total} tests, {suite.passed} passed, status={suite.status}", {"run_id": run_id, "iteration": iteration})
-        while suite.status != "passed" and iteration <= settings.max_debug_iterations:
+        while suite.status != "passed" and not compiler and iteration <= settings.max_debug_iterations:
             transition(db, project, ProjectStatus.DEBUGGING)
             wf.state = "DEBUGGING"
             db.commit()
             self._stage_start(db, project, wf, "debugging", f"Debugging iteration {iteration} started", agent="Debugging Agent")
-            debugging = DebuggingAgent()
-            diagnosis = debugging.run(db, project, {"failure_output": suite.output[-4000:], "summary": f"run={run_id} total={suite.total} passed={suite.passed} failed={suite.failed}"})
-            debugging.apply_fix(db, project, entities, app_name, diagnosis.responsible_component)
+            debugging = harness.agent(DebuggingAgent, f"test-fix-{iteration}", entities)
+            diagnosis = debugging.run(db, project, {"source_files": source_payload(app_root, ("backend", "frontend"))["files"], "failure_output": suite.output[-4000:], "summary": f"run={run_id} total={suite.total} passed={suite.passed} failed={suite.failed}"})
+            repair(debugging, diagnosis, f"test-fix-{iteration}", suite.output, ("backend",))
             debugging.record(db, project, run_id, iteration, diagnosis)
             rag_pipeline.index_artifact(project.id, "debug_results", 0, iteration, "debugging", "debug_fix", f"Iteration {iteration}: {diagnosis.root_cause}. Fix: {diagnosis.fix_applied}", {"run_id": run_id, "iteration": iteration})
             self._commit(project.id, f"Debug fix iteration {iteration}")
@@ -549,42 +879,105 @@ class WorkflowRunner:
             rag_pipeline.index_artifact(project.id, "test_results", 0, iteration, "testing", "test_run", f"Test run {run_id} iteration {iteration}: {suite.total} tests, {suite.passed} passed, status={suite.status}", {"run_id": run_id, "iteration": iteration})
         if suite.status != "passed":
             raise WorkflowFailedError(f"Tests still failing after {settings.max_debug_iterations} debugging iteration(s): {suite.output[-500:]}")
-        packaging.ensure_artifact_files(project.id, {"test_report.json": suite.output[-4000:]})
+        if iteration > 1:
+            build = build_frontend(app_root, on_phase=_build_phase, should_cancel=_should_cancel)
+            if not build.ok:
+                raise WorkflowFailedError("Rebuild after debugging failed: " + build.output[-500:])
+        # Projects without authored journeys still need evidence from a real browser.
+        smoke = None
+        if not approved.spec.get("journeys"):
+            from app.services.codegen.react_app import record_smoke_journey
+            from app.tools.isolated import verify_application_journeys
+
+            smoke = record_smoke_journey(entities)
+            if smoke:
+                harness.checkpoint()
+                report = verify_application_journeys(app_root, [smoke])
+                packaging.ensure_artifact_files(project.id, {"record_smoke.log": report})
+        if approved.spec.get("journeys"):
+            from app.tools.isolated import SandboxUnavailable, verify_application_journeys
+
+            for repair_attempt in range(settings.max_debug_iterations + 1):
+                try:
+                    journey_report = verify_application_journeys(app_root, approved.spec["journeys"])
+                    break
+                except SandboxUnavailable:
+                    raise
+                except RuntimeError as exc:
+                    ev.emit_event(db, project.id, "application_journey_failed", stage="testing",
+                                  message=f"Application workflow failed before repair {repair_attempt + 1}: {str(exc)[-500:]}",
+                                  status="error")
+                    if compiler or repair_attempt == settings.max_debug_iterations:
+                        raise WorkflowFailedError(f"Approved application journey failed: {exc}") from exc
+                    debugging = harness.agent(DebuggingAgent, f"journey-fix-{repair_attempt + 1}", entities)
+                    diagnosis = debugging.run(db, project, {
+                        "requirement": req.content, "approved_journeys": approved.spec["journeys"],
+                        "source_files": source_payload(app_root, ("backend", "frontend"))["files"],
+                        "failure_output": str(exc), "summary": "Compiled application failed an approved workflow",
+                    })
+                    repair(debugging, diagnosis, f"journey-fix-{repair_attempt + 1}", str(exc), ("backend", "frontend"))
+                    debugging.record(db, project, run_id, iteration + repair_attempt + 1, diagnosis)
+                    build = build_frontend(app_root, on_phase=_build_phase, should_cancel=_should_cancel)
+                    if not build.ok:
+                        raise WorkflowFailedError("Build after journey repair failed: " + build.output[-500:])
+                    testing.write_tests(db, project, entities, app_name, test_design)
+                    suite = testing.run_tests(db, project, run_id, iteration + repair_attempt + 1)
+                    if suite.status != "passed":
+                        raise WorkflowFailedError("Backend regression after journey repair: " + suite.output[-500:])
+            packaging.ensure_artifact_files(project.id, {"approved_journeys.log": journey_report})
+        if suite.passed < 1 or suite.errors or suite.failed:
+            raise WorkflowFailedError("A clean, non-empty test suite is required")
+        harness.checkpoint()
+        issues = integration_agent.check_contracts(project.id, entities)["issues"]
+        if issues:
+            raise WorkflowFailedError("Contract regression after validation: " + "; ".join(issues[:5]))
+        packaging.ensure_artifact_files(project.id, {"test_report.json": json.dumps({"run_id": run_id, "iteration": iteration, "status": suite.status, "total": suite.total, "passed": suite.passed, "failed": suite.failed, "errors": suite.errors, "output": suite.output[-4000:]}, indent=2)})
         self._commit(project.id, "Tests passing")
         self._stage_done(db, project, wf, "testing", f"Test suite passed ({suite.passed}/{suite.total})", agent="Testing Agent")
+
+        from app.services.codegen.backend_app import generate_requirements_txt, numerical_requirements
+
+        numerical = numerical_requirements(source_payload(app_root, ("backend",))["files"])
+        if numerical:
+            requirements = generate_requirements_txt(entities) + "\n".join(numerical) + "\n"
+            fs.write_file("application/backend/requirements.txt", requirements)
 
         # ---- Review
         transition(db, project, ProjectStatus.REVIEW)
         self._stage_start(db, project, wf, "review", "Review Agent started", agent="Review/Critic Agent")
         artifact_rows = db.query(Artifact).filter(Artifact.project_id == project.id).all()
-        review_agent = ReviewAgent()
+        review_agent = ReviewAgent(provider=compiler)
         review = review_agent.run(
             db, project,
-            {"analysis": analysis, "architecture": arch_data,
+            {**design_context, "architecture": arch_data, "source_files": source_payload(app_root, ("backend", "frontend"))["files"],
              "artifacts": [a.name for a in artifact_rows],
              "test_summary": f"{suite.total} tests, {suite.passed} passed, status={suite.status}"},
         )
         review_agent.record(db, project, review)
         packaging.ensure_artifact_files(project.id, {"review.json": review.model_dump_json(indent=2)})
+        if review.verdict.lower() not in {"approved", "approved_with_notes", "pass"}:
+            raise WorkflowFailedError(f"Review rejected the application: {review.verdict}")
         self._stage_done(db, project, wf, "review", f"Review complete: {review.verdict}", agent="Review/Critic Agent")
 
         # ---- Security
         transition(db, project, ProjectStatus.SECURITY_VALIDATION)
         self._stage_start(db, project, wf, "security", "Security Agent started", agent="Security/Quality Agent")
-        security_agent = SecurityAgent()
-        security = security_agent.run(db, project, {"app_name": app_name, "root": str(workspace.project_root(project.id))})
+        security_agent = SecurityAgent(provider=compiler)
+        security = security_agent.run(db, project, {"app_name": app_name, "source_files": source_payload(app_root, ("backend", "frontend"))["files"]})
         security_agent.record(db, project, security)
         packaging.ensure_artifact_files(project.id, {"security.json": security.model_dump_json(indent=2)})
-        if security.critical_issues > 0:
-            raise WorkflowFailedError(f"Security audit found {security.critical_issues} critical issue(s)")
+        if security.critical_issues > 0 or security.verdict.lower() != "pass":
+            areas = ", ".join(c.area for c in security.checks if c.status == "fail")
+            raise WorkflowFailedError("Security audit blocked delivery. " + (
+                f"Failed checks: {areas[:240]}" if areas else f"Verdict {security.verdict}, critical issues {security.critical_issues}"))
         self._stage_done(db, project, wf, "security", "Security validation passed", agent="Security/Quality Agent")
 
         # ---- Documentation
         transition(db, project, ProjectStatus.DOCUMENTATION)
         self._stage_start(db, project, wf, "documentation", "Documentation Agent started", agent="Documentation Agent")
         docs_agent = DocumentationAgent()
-        docs_agent.run(db, project, {"analysis": analysis, "plan": plan_data, "architecture": arch_data, "entities": entities, "app_name": app_name})
-        docs_agent.write_docs(db, project, analysis, plan_data, arch_data, entities, app_name)
+        docs_agent.run(db, project, {"analysis": analysis, "plan": plan_data, "architecture": arch_data,
+                                     "entities": entities, "app_name": app_name})
         self._commit(project.id, "Documentation generated")
         self._stage_done(db, project, wf, "documentation", "Documentation generated", agent="Documentation Agent")
 
@@ -592,8 +985,7 @@ class WorkflowRunner:
         transition(db, project, ProjectStatus.DEPLOYMENT)
         self._stage_start(db, project, wf, "deployment", "Deployment Agent started", agent="Deployment Agent")
         deploy_agent = DeploymentAgent()
-        deploy_agent.run(db, project, {"app_name": app_name, "analysis": analysis})
-        deploy_agent.write_deployment(db, project, app_name)
+        deploy_agent.run(db, project, {"app_name": app_name})
         self._commit(project.id, "Deployment configuration generated")
 
         # ---- Final validation + packaging (COMPLETED only when validation succeeds)
@@ -605,11 +997,15 @@ class WorkflowRunner:
             "application/tests/test_app.py", "application/README.md", "application/deployment/Dockerfile",
         ]
         missing = [r for r in required if not fs.exists(r)]
-        missing = [r for r in required if not fs.exists(r)]
         if missing:
             raise WorkflowFailedError(f"Final validation failed — missing generated files: {', '.join(missing)}")
-        for kind in ("prototype", "application", "docs", "deployment", "full"):
-            packaging.build_zip(project.id, kind)
+        verify_workspace(project.id)
+        harness.require_release_checks()
+        packages = {}
+        for kind in packaging.PACKAGE_NAMES:
+            harness.checkpoint()
+            packages[kind] = package_digest(packaging.build_zip(project.id, kind))
+        harness.save(packages=packages, tests_passed=suite.passed, record_smoke=smoke["name"] if smoke else None, journeys_passed=len(approved.spec.get("journeys", [])))
         self._stage_done(db, project, wf, "deployment", "Deployment prepared and packaged", agent="Deployment Agent")
 
         transition(db, project, ProjectStatus.COMPLETED)

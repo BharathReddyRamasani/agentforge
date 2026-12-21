@@ -69,6 +69,7 @@ def handle_analyze_requirement(payload: dict) -> dict:
         "essential_features": features,
         "primary_user_flow": list(domain.user_flow),
         "functional_requirements": frs,
+        "acceptance_criteria": [f["description"] or f["name"] for f in features],
         "non_functional_requirements": nfrs,
         "constraints": [
             "Must be a responsive, enterprise-grade software system",
@@ -159,9 +160,14 @@ def handle_plan_application(payload: dict) -> dict:
         {"name": "Documentation", "description": "Generate project documentation", "tasks": ["README and setup guide", "API and database documentation", "Deployment guide"]},
         {"name": "Deployment", "description": "Package for deployment", "tasks": ["Dockerfile and compose configuration", "Environment templates", "Final packaging"]},
     ]
+    for index, phase in enumerate(phases):
+        phase["depends_on"] = [phases[index - 1]["name"]] if index else []
+        phase["completion_criteria"] = phase["tasks"][:]
     return {
         "summary": f"Plan for {project_name}: validate the core concept through a {len(screens)}-screen interactive prototype, then execute full-scale engineering across {len(phases)} phases.",
         "prototype_scope": {
+            "acceptance_criteria": analysis.get("acceptance_criteria") or features,
+            "representative_data": [str(record) for record in features[:3]],
             "goal": f"Validate the core {project_name} concept: {str(analysis.get('core_value_proposition', ''))[:160]}",
             "screens": screens,
             "interactions": [

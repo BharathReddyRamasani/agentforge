@@ -4,7 +4,8 @@ import re
 from dataclasses import dataclass
 
 from app.core.config import settings
-from app.tools.terminal import run_command, sandbox_env
+from pathlib import Path
+from app.tools.isolated import run_isolated, source_payload
 
 
 @dataclass
@@ -36,33 +37,12 @@ def parse_pytest_output(output: str) -> tuple[int, int, int, int]:
 def run_pytest_tests(tests_dir: str, cwd: str, timeout: int | None = None) -> TestSuiteResult:
     """Run pytest on a generated test suite in a sandboxed subprocess."""
     timeout = timeout or settings.sandbox_timeout
-    result = run_command(
-        [
-            "python",
-            "-m",
-            "pytest",
-            str(tests_dir),
-            "-q",
-            "--tb=short",
-            "-p",
-            "no:cacheprovider",
-            "--no-header",
-            "-x",
-            "--rootdir",
-            cwd,
-        ],
-        cwd=cwd,
-        timeout=timeout,
-        env=sandbox_env({"PYTHONPATH": cwd}),
-    )
-    output = (result.stdout + "\n" + result.stderr).strip()
-    if result.timed_out:
-        return TestSuiteResult(0, 0, 0, 0, "timeout", output, timed_out=True)
+    try:
+        output = run_isolated("tests", source_payload(Path(cwd), ("backend", "tests")), timeout)
+    except (RuntimeError, OSError, ValueError) as exc:
+        output = str(exc)
+        total, passed, failed, errors = parse_pytest_output(output)
+        return TestSuiteResult(total, passed, failed, errors, "failed", output)
     total, passed, failed, errors = parse_pytest_output(output)
-    if total == 0 and not result.ok:
-        status = "error"
-    elif failed or errors:
-        status = "failed"
-    else:
-        status = "passed"
+    status = "passed" if passed > 0 and not failed and not errors else "failed"
     return TestSuiteResult(total, passed, failed, errors, status, output)

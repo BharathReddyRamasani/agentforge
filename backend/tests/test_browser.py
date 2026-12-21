@@ -6,6 +6,8 @@ shared store and dashboard stats update. Skipped with a recorded reason when the
 browser is unavailable (deterministic validator covers the rest).
 """
 
+import os
+
 import pytest
 
 playwright_sync = pytest.importorskip("playwright.sync_api", reason="playwright not installed")
@@ -13,7 +15,7 @@ playwright_sync = pytest.importorskip("playwright.sync_api", reason="playwright 
 
 def _launch(p):
     try:
-        return p.chromium.launch()
+        return p.chromium.launch(channel=os.getenv("FRONTEND_TEST_BROWSER"))
     except Exception as exc:
         pytest.skip(f"chromium unavailable: {exc}")
 

@@ -7,7 +7,7 @@ import time
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.agents.llm.base import BaseLLMProvider
+from app.agents.llm.base import BaseLLMProvider, LLMError
 from app.agents.llm.factory import get_llm_provider
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -15,6 +15,7 @@ from app.models.execution import AgentExecution, AgentTask
 from app.models.project import Project
 from app.models.user import utcnow
 from app.orchestrator.events import emit_event
+from app.orchestrator.recovery import infer
 from app.rag.pipeline import rag_pipeline
 
 logger = get_logger("agentforge.agents")
@@ -63,6 +64,27 @@ class BaseAgent:
             "context_retrieved": rag_pipeline.build_context_section(blocks),
         }
 
+    def _execute(self, db, project, task, payload_input):
+        if self.task in {"validate_integration", "review_project", "security_audit", "diagnose_failure"} and "source_files" in payload_input:
+            # These checks have the actual source. Avoid duplicating it via RAG,
+            # build metadata, generated lockfiles and structured summaries.
+            files = {k: v for k, v in payload_input["source_files"].items()
+                     if not k.endswith(("package-lock.json", ".tsbuildinfo"))}
+            if self.task == "diagnose_failure":
+                from app.services.codegen.repair_context import diagnostic_sources
+                files = diagnostic_sources(files, payload_input.get("failure_output", ""))
+            if self.task == "validate_integration":
+                files = {k: v for k, v in files.items() if k.endswith((".py", ".ts", ".tsx", ".js", ".jsx"))}
+                payload_input = {"entities": payload_input.get("entities", [])}
+            payload_input = {**payload_input, "source_files": files}
+            context = {"context_project": project.name, "context_retrieved": "Current source attached"}
+        else:
+            context = self.build_context(db, project, payload_input)
+        payload = {"task": self.task, "input": payload_input, **context}
+        return infer(db, project, task, lambda: self.provider.complete_json(
+            self.system_prompt(), payload, self.output_schema, self.task, max_retries=settings.max_agent_retries
+        ))
+
     def run(self, db: Session, project: Project, payload_input: dict) -> BaseModel:
         """Execute the agent: retrieve context, call the LLM provider, validate output,
         record observability. Raises on failure after bounded retries."""
@@ -73,38 +95,15 @@ class BaseAgent:
         emit_event(db, project.id, "agent_started", stage=self.stage, agent=self.name, message=f"{self.name} started")
         start = time.monotonic()
         try:
-            context = self.build_context(db, project, payload_input)
-            payload = {"task": self.task, "input": payload_input, **context}
-            try:
-                result, usage = self.provider.complete_json(
-                    self.system_prompt(), payload, self.output_schema, self.task, max_retries=settings.max_agent_retries
-                )
-            except Exception as llm_err:
-                from app.agents.llm.mock import MockLLMProvider
-                from app.agents.llm.mock_handlers import HANDLERS
-
-                if (
-                    settings.app_env != "test"
-                    and not isinstance(self.provider, MockLLMProvider)
-                    and self.task in HANDLERS
-                ):
-                    logger.warning(
-                        "primary/fallback LLM failed, using resilient domain generator",
-                        extra={"agent": self.name, "task": self.task, "error": str(llm_err)[:300]},
-                    )
-                    mock = MockLLMProvider()
-                    result, usage = mock.complete_json(
-                        self.system_prompt(), payload, self.output_schema, self.task, max_retries=0
-                    )
-                else:
-                    raise
+            result, usage = self._execute(db, project, task, payload_input)
             duration = round((time.monotonic() - start) * 1000, 1)
             db.add(
                 AgentExecution(
                     project_id=project.id,
                     agent=self.name,
                     task_id=task.id,
-                    input_payload={"input_keys": sorted(payload_input.keys())},
+                    input_payload={"input_keys": sorted(payload_input.keys()), "provider": usage.get("provider") or self.provider.name, "model": usage.get("model"),
+                                   **{key: usage[key] for key in ("fallback_from", "primary_model", "fallback_reason") if key in usage}},
                     output_payload=json.loads(result.model_dump_json()),
                     duration_ms=duration,
                     tokens_used=int(usage.get("tokens", 0)),
@@ -115,13 +114,18 @@ class BaseAgent:
             task.attempts = int(usage.get("attempt", 1))
             task.finished_at = utcnow()
             db.commit()
-            emit_event(db, project.id, "agent_completed", stage=self.stage, agent=self.name, message=f"{self.name} completed")
+            route = ""
+            if settings.llm_free_only and usage.get("model"):
+                route = f" · {usage.get('provider', self.provider.name)} / {usage['model']}"
+            emit_event(db, project.id, "agent_completed", stage=self.stage, agent=self.name,
+                       message=f"{self.name} completed{route}")
             return result
         except Exception as exc:
             duration = round((time.monotonic() - start) * 1000, 1)
             task.status = "failed"
             task.error = str(exc)[:2000]
-            task.attempts = settings.max_agent_retries + 1
+            task.attempts = (exc.details.get("attempts", 1) if isinstance(exc, LLMError)
+                             else 1)
             task.finished_at = utcnow()
             db.commit()
             db.add(
@@ -129,7 +133,10 @@ class BaseAgent:
                     project_id=project.id,
                     agent=self.name,
                     task_id=task.id,
-                    input_payload={"input_keys": sorted(payload_input.keys())},
+                    input_payload={"input_keys": sorted(payload_input.keys()),
+                                   **({"provider": exc.provider or getattr(self.provider, "name", None),
+                                       "model": exc.model or None, "error_code": exc.code}
+                                      if isinstance(exc, LLMError) else {})},
                     duration_ms=duration,
                     status="failed",
                 )

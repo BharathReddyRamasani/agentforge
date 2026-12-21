@@ -23,12 +23,15 @@ def _entity_configs(entities: list[dict]) -> list[dict]:
     """Public entity config consumed by the generic EntityPage (fields are user-editable)."""
     out = []
     for e in entities:
+        if e["name"] == "User":
+            continue
         fields = []
         for fname, ftype in e.get("fields", []):
-            if fname in ("password_hash", "password", "id") or fname.endswith("_id"):
+            is_key = fname in e.get("unique_keys", [])
+            if fname in ("password_hash", "password", "id") or (fname.endswith("_id") and not is_key):
                 continue
             ui_type = {"integer": "number", "float": "number", "date": "date", "datetime": "date", "text": "textarea", "boolean": "text"}.get(ftype, "text")
-            fields.append({"name": fname, "label": _label(fname) or fname.title(), "type": ui_type})
+            fields.append({"name": fname, "label": _label(fname) or fname.title(), "type": "text" if is_key else ui_type})
         out.append(
             {
                 "key": e["name"].lower(),
@@ -70,7 +73,6 @@ def generate_package_json(entities: list[dict], app_name: str) -> str:
     # Add recharts for analytics-heavy domains (AI/ML, Finance, CRM)
     if _needs_charts(entities):
         deps["recharts"] = "^2.12.7"
-        dev_deps["@types/recharts"] = "^1.8.29"
     pkg = {
         "name": _pkg_name(app_name),
         "private": True,
@@ -89,14 +91,13 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
-  // Relative asset URLs so the production build works under ANY mount path
-  // (AgentForge preview, sub-path deployments, static hosts) — never absolute /assets.
-  base: "./",
+  // The packaged FastAPI server mounts the SPA at /, including on deep-link reloads.
+  base: "/",
   server: {
     port: 5173,
     proxy: { "/api": { target: "http://localhost:8001", changeOrigin: true } },
   },
-  build: { outDir: "dist", sourcemap: false },
+  build: { outDir: "dist", sourcemap: false, rollupOptions: {output: {inlineDynamicImports: true}} },
 });
 """
 
@@ -145,8 +146,6 @@ def generate_index_html(app_name: str) -> str:
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <title>{app_name}</title>
   </head>
   <body>
@@ -160,18 +159,19 @@ def generate_index_html(app_name: str) -> str:
 def generate_main_tsx() -> str:
     return """import React from "react";
 import ReactDOM from "react-dom/client";
-import { BrowserRouter } from "react-router-dom";
+import { BrowserRouter, MemoryRouter } from "react-router-dom";
 import App from "./App";
 import { AuthProvider } from "./context/AuthContext";
 import "./index.css";
 
+const Router = (window as any).__AGENTFORGE_PREVIEW__ ? MemoryRouter : BrowserRouter;
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <BrowserRouter>
+    <Router>
       <AuthProvider>
         <App />
       </AuthProvider>
-    </BrowserRouter>
+    </Router>
   </React.StrictMode>
 );
 """
@@ -279,6 +279,7 @@ export function entityByKey(key: string | undefined): EntityConfig | undefined {
 
 def generate_api_client_ts() -> str:
     return """import { API_BASE } from "../config";
+import type { Row } from "../entities";
 
 const TOKEN_KEY = "app_token";
 
@@ -306,23 +307,33 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, (data as any).detail ?? `Request failed (${res.status})`);
+  if (!res.ok) {
+    const detail = data?.detail;
+    const message = Array.isArray(detail)
+      ? detail.map(issue => [Array.isArray(issue?.loc) ? issue.loc.slice(1).join(".") : "", issue?.msg].filter(Boolean).join(": ")).join("; ")
+      : typeof detail === "string" ? detail : "";
+    throw new ApiError(res.status, message || `Request failed (${res.status})`);
+  }
   return data as T;
 }
 
 export const api = {
-  register: (name: string, email: string, password: string) =>
-    apiFetch<{ id: number }>("/api/auth/register", { method: "POST", body: JSON.stringify({ name, email, password }) }),
+  fetch: apiFetch,
+  register: (name: string, email: string, password: string, role?: string) =>
+    apiFetch<{ id: number }>("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify(role ? { name, email, password, role } : { name, email, password }),
+    }),
   login: (email: string, password: string) =>
-    apiFetch<{ access_token: string; user: { id: number; email: string; name: string } }>("/api/auth/login", {
+    apiFetch<{ access_token: string; user: { id: number; email: string; name: string; role?: string } }>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({ email, password }),
     }),
-  me: () => apiFetch<{ id: number; email: string; name: string }>("/api/auth/me"),
-  list: (plural: string) => apiFetch<Row[]>(`/api/${plural}`),
-  create: (plural: string, body: Row) => apiFetch<Row>(`/api/${plural}`, { method: "POST", body: JSON.stringify(body) }),
-  update: (plural: string, id: number, body: Row) =>
-    apiFetch<Row>(`/api/${plural}/${id}`, { method: "PUT", body: JSON.stringify(body) }),
+  me: () => apiFetch<{ id: number; email: string; name: string; role?: string }>("/api/auth/me"),
+  list: <T = any>(plural: string) => apiFetch<T[]>(`/api/${plural}`),
+  create: <T = any>(plural: string, body: any) => apiFetch<T>(`/api/${plural}`, { method: "POST", body: JSON.stringify(body) }),
+  update: <T = any>(plural: string, id: number, body: any) =>
+    apiFetch<T>(`/api/${plural}/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   remove: (plural: string, id: number) => apiFetch<void>(`/api/${plural}/${id}`, { method: "DELETE" }),
 };
 """
@@ -336,13 +347,14 @@ interface AuthUser {
   id: number;
   email: string;
   name: string;
+  role?: string;
 }
 
 interface AuthState {
   user: AuthUser | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (name: string, email: string, password: string) => Promise<void>;
+  register: (name: string, email: string, password: string, role?: string) => Promise<void>;
   logout: () => void;
 }
 
@@ -370,8 +382,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(res.user);
   }, []);
 
-  const register = useCallback(async (name: string, email: string, password: string) => {
-    await api.register(name, email, password);
+  const register = useCallback(async (name: string, email: string, password: string, role?: string) => {
+    await api.register(name, email, password, role);
     const res = await api.login(email, password);
     setToken(res.access_token);
     setUser(res.user);
@@ -396,29 +408,44 @@ def generate_ui_tsx() -> str:
     return """import { X } from "lucide-react";
 import { useEffect } from "react";
 
-export function Button({ children, variant = "primary", className = "", ...props }: {
+export function Button({ children, variant = "primary", size = "md", className = "", ...props }: {
   children: React.ReactNode;
-  variant?: "primary" | "outline" | "danger" | "ghost";
+  variant?: "primary" | "outline" | "danger" | "ghost" | "secondary";
+  size?: "sm" | "md" | "lg";
   className?: string;
 } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
   const styles = {
     primary: "bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm",
+    secondary: "bg-slate-100 text-slate-800 hover:bg-slate-200",
     outline: "bg-white text-slate-700 border border-slate-300 hover:bg-slate-50",
     danger: "bg-red-50 text-red-600 border border-red-200 hover:bg-red-100",
     ghost: "text-slate-500 hover:bg-slate-100",
   }[variant];
+  const sizes = {
+    sm: "px-3 py-1.5 text-xs",
+    md: "px-4 py-2 text-sm",
+    lg: "px-5 py-2.5 text-base",
+  }[size];
   return (
-    <button className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${styles} ${className}`} {...props}>
+    <button className={`inline-flex items-center justify-center gap-1.5 rounded-lg font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${sizes} ${styles} ${className}`} {...props}>
       {children}
     </button>
   );
 }
 
-export function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
-  return <div className={`rounded-xl border border-slate-200 bg-white shadow-sm ${className}`}>{children}</div>;
+export function Card({ children, className = "", ...props }: {
+  children: React.ReactNode;
+  className?: string;
+} & React.HTMLAttributes<HTMLDivElement>) {
+  return <div className={`rounded-xl border border-slate-200 bg-white shadow-sm ${className}`} {...props}>{children}</div>;
 }
 
-export function StatCard({ label, value, tint = "indigo" }: { label: string; value: string | number; tint?: string }) {
+export function StatCard({ label, value, tint = "indigo", className = "", ...props }: {
+  label: string;
+  value: string | number;
+  tint?: string;
+  className?: string;
+} & React.HTMLAttributes<HTMLDivElement>) {
   const tints: Record<string, string> = {
     indigo: "from-indigo-500 to-indigo-700",
     emerald: "from-emerald-500 to-emerald-700",
@@ -426,7 +453,7 @@ export function StatCard({ label, value, tint = "indigo" }: { label: string; val
     sky: "from-sky-500 to-sky-700",
   };
   return (
-    <Card className="p-5">
+    <Card className={`p-5 ${className}`} {...props}>
       <div className={`inline-flex h-10 w-10 items-center justify-center rounded-lg bg-gradient-to-br ${tints[tint] ?? tints.indigo} text-sm font-bold text-white`}>
         {String(value).slice(0, 2)}
       </div>
@@ -436,23 +463,37 @@ export function StatCard({ label, value, tint = "indigo" }: { label: string; val
   );
 }
 
-export function Badge({ text }: { text: string }) {
-  const lowered = (text || "").toLowerCase();
-  const style = lowered.includes("cancel") || lowered.includes("fail") || lowered.includes("reject")
+export function Badge({ text, children, className = "", variant, ...props }: {
+  text?: string;
+  children?: React.ReactNode;
+  className?: string;
+  variant?: string;
+} & React.HTMLAttributes<HTMLSpanElement>) {
+  const display = text ?? children ?? "";
+  const lowered = (typeof text === "string" ? text : typeof children === "string" ? children : variant || "").toLowerCase();
+  const style = lowered.includes("cancel") || lowered.includes("fail") || lowered.includes("reject") || lowered.includes("urgent") || lowered.includes("danger") || lowered.includes("red")
     ? "bg-red-100 text-red-700"
-    : lowered.includes("pending") || lowered.includes("preparing") || lowered.includes("processing")
+    : lowered.includes("pending") || lowered.includes("preparing") || lowered.includes("processing") || lowered.includes("priority") || lowered.includes("warn") || lowered.includes("amber")
       ? "bg-amber-100 text-amber-700"
-      : lowered.includes("complete") || lowered.includes("deliver") || lowered.includes("done") || lowered.includes("confirm") || lowered.includes("active")
+      : lowered.includes("complete") || lowered.includes("deliver") || lowered.includes("done") || lowered.includes("confirm") || lowered.includes("active") || lowered.includes("success") || lowered.includes("routine") || lowered.includes("green")
         ? "bg-emerald-100 text-emerald-700"
         : "bg-indigo-100 text-indigo-700";
-  return <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${style}`}>{text}</span>;
+  return <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${style} ${className}`} {...props}>{display}</span>;
 }
 
-export function EmptyState({ title, hint }: { title: string; hint?: string }) {
+export function EmptyState({ title, hint, description, action, className = "" }: {
+  title: string;
+  hint?: string;
+  description?: string;
+  action?: React.ReactNode;
+  className?: string;
+}) {
+  const sub = hint ?? description;
   return (
-    <div className="rounded-xl border border-dashed border-slate-300 px-6 py-10 text-center">
+    <div className={`rounded-xl border border-dashed border-slate-300 px-6 py-10 text-center ${className}`}>
       <p className="font-semibold text-slate-700">{title}</p>
-      {hint && <p className="mt-1 text-sm text-slate-500">{hint}</p>}
+      {sub && <p className="mt-1 text-sm text-slate-500">{sub}</p>}
+      {action && <div className="mt-4">{action}</div>}
     </div>
   );
 }
@@ -465,12 +506,14 @@ export function Spinner() {
   );
 }
 
-export function Modal({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
+export function Modal({ title, children, onClose, isOpen = true }: { title: string; children: React.ReactNode; onClose: () => void; isOpen?: boolean }) {
   useEffect(() => {
+    if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, isOpen]);
+  if (!isOpen) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" onClick={onClose}>
       <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl animate-fade-up" onClick={(e) => e.stopPropagation()}>
@@ -520,15 +563,21 @@ export function ConfirmModal({ title, body, confirmLabel, onConfirm, onCancel }:
   );
 }
 
-export function SearchInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
+export function SearchInput({ value, onChange, placeholder, className = "", ...props }: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  className?: string;
+} & Omit<React.InputHTMLAttributes<HTMLInputElement>, "onChange" | "value">) {
   return (
-    <div className="relative">
+    <div className={`relative ${className}`}>
       <span className="pointer-events-none absolute left-3 top-2.5 text-slate-400">⌕</span>
       <input
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder ?? "Search…"}
         className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm focus:border-indigo-500 focus:outline-none"
+        {...props}
       />
     </div>
   );
@@ -562,7 +611,7 @@ export default function Layout() {{
         <LayoutDashboard className="h-4 w-4" /> Dashboard
       </NavLink>
       {{ENTITIES.map((e) => (
-        <NavLink key={{e.key}} to={{`/e/${{e.key}}`}} className={{({{ isActive }}) => navClass(isActive)}} onClick={{() => setMenuOpen(false)}}>
+        <NavLink data-testid={{"af-entity-" + e.key}} key={{e.key}} to={{`/e/${{e.key}}`}} className={{({{ isActive }}) => navClass(isActive)}} onClick={{() => setMenuOpen(false)}}>
           <span className="h-1.5 w-1.5 rounded-full bg-current" /> {{e.label}}s
         </NavLink>
       ))}}
@@ -777,6 +826,7 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
   const [editing, setEditing] = useState<Row | null>(null);
   const [form, setForm] = useState<Row>({});
   const [formError, setFormError] = useState("");
+  const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState("");
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -847,16 +897,19 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
   const openCreate = () => {
     setEditing(null);
     setForm({});
+    setFormError("");
     setModalOpen(true);
   };
 
   const openEdit = (row: Row) => {
     setEditing(row);
     setForm({ ...row });
+    setFormError("");
     setModalOpen(true);
   };
 
   const save = async () => {
+    if (saving) return;
     const missing = entity.fields
       .filter((f) => f.type !== "textarea")
       .filter((f) => String(form[f.name] ?? "").trim() === "")
@@ -866,6 +919,7 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
       return;
     }
     setFormError("");
+    setSaving(true);
     try {
       if (editing?.id) {
         await api.update(entity.plural, editing.id, form);
@@ -877,8 +931,9 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
       setModalOpen(false);
       await load();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Save failed");
-      setModalOpen(false);
+      setFormError(e instanceof ApiError ? e.message : "Save failed. Try again.");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -903,7 +958,7 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
           <h1 className="text-xl font-bold text-slate-900">{entity.label}s</h1>
           <p className="text-sm text-slate-500">Create, edit and manage {entity.label.toLowerCase()} records.</p>
         </div>
-        <Button onClick={openCreate}>
+        <Button data-testid="af-create" onClick={openCreate}>
           <Plus className="h-4 w-4" /> Add {entity.label}
         </Button>
       </div>
@@ -941,7 +996,7 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
                   <th className="px-5 py-3 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody data-testid="af-rows">
                 {pageRows.map((row, idx) => (
                   <tr key={row.id ?? idx} className="border-b border-slate-50 transition last:border-0 hover:bg-slate-50/70">
                     <td className="px-5 py-3 text-xs text-slate-400">#{row.id ?? idx + 1}</td>
@@ -993,16 +1048,16 @@ export default function EntityPage({ entity }: { entity: EntityConfig }) {
               <label key={f.name} className="block text-sm font-semibold text-slate-600">
                 {f.label}{f.type !== "textarea" && <span className="text-red-500"> *</span>}
                 {f.type === "textarea" ? (
-                  <textarea rows={3} value={form[f.name] ?? ""} onChange={(e) => setField(f.name, e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
+                  <textarea data-testid={"af-field-" + f.name} rows={3} value={form[f.name] ?? ""} onChange={(e) => setField(f.name, e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
                 ) : (
-                  <input type={f.type} value={form[f.name] ?? ""} onChange={(e) => setField(f.name, e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
+                  <input data-testid={"af-field-" + f.name} type={f.type} value={form[f.name] ?? ""} onChange={(e) => setField(f.name, e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
                 )}
               </label>
             ))}
-            {formError && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{formError}</p>}
+            {formError && <p data-testid="af-form-error" role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{formError}</p>}
             <div className="mt-2 flex justify-end gap-2">
               <Button variant="outline" onClick={() => setModalOpen(false)}>Cancel</Button>
-              <Button onClick={() => void save()}>Save</Button>
+              <Button data-testid="af-save" disabled={saving} onClick={() => void save()}>{saving ? "Saving…" : "Save"}</Button>
             </div>
           </div>
         </Modal>
@@ -1192,7 +1247,7 @@ function EntityGate() {
   const { key } = useParams<{ key: string }>();
   const entity = entityByKey(key);
   if (!entity) return <NotFound />;
-  return <EntityPage entity={entity} />;
+  return <EntityPage key={entity.key} entity={entity} />;
 }
 """
 
@@ -1245,3 +1300,26 @@ def generate_frontend_files(
         "frontend/src/pages/NotFound.tsx": generate_not_found_tsx(),
         "frontend/src/App.tsx": generate_app_tsx(configs),
     }
+
+def record_smoke_journey(entities):
+    """Exercise a real write and fresh-session read for a generated CRUD view."""
+    from secrets import token_hex
+
+    for view in _entity_configs(normalize_entities(entities)):
+        fields = view["fields"]
+        marker = next((f for f in fields if f["type"] in ("text", "textarea")
+                       and f["name"] not in ("status", "role")), None)
+        if not marker:
+            continue
+        value = "check-" + token_hex(5)
+        visit = dict(action="click", target="af-entity-" + view["key"])
+        outcome = dict(action="expect", target="af-rows", value=value)
+        steps = [visit, dict(action="click", target="af-create")]
+        for field in fields:
+            sample = {"number": "7", "date": "2026-01-04"}.get(field["type"], "true")
+            steps.append(dict(action="fill", target="af-field-" + field["name"],
+                              value=value if field == marker else sample))
+        steps.extend([dict(action="click", target="af-save"), outcome])
+        return dict(name="Create and reopen " + view["label"], steps=steps,
+                    persists_record=True, after_reload=[visit, outcome])
+    return None

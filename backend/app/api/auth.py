@@ -59,8 +59,9 @@ def logout(
     from app.api.deps import PREVIEW_COOKIE
 
     token = credentials.credentials if credentials else ""
-    revoked = revoke_token(token) if token else False
+    if not revoke_token(token):
+        raise HTTPException(status_code=401, detail="Session has expired")
     audit(db, user.id, None, "user_logout", "")
-    response = JSONResponse(content=MessageResponse(status="ok", message="Logged out" if revoked else "Logged out").model_dump())
+    response = JSONResponse(content=MessageResponse(status="ok", message="Logged out").model_dump())
     response.delete_cookie(PREVIEW_COOKIE, path="/")
     return response

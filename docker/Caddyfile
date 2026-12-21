@@ -1,0 +1,9 @@
+{$WEB_HOST} {
+    reverse_proxy frontend:3000
+}
+
+{$API_HOST} {
+    reverse_proxy trusted-api:8000 {
+        flush_interval -1
+    }
+}

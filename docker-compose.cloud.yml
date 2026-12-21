@@ -1,0 +1,48 @@
+# Apply after docker-compose.prod.yml. Add docker-compose.runner.yml for engineering.
+services:
+  frontend:
+    ports: !reset []
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: https://${API_HOST:?set API_HOST}
+  backend:
+    ports: !reset []
+    environment:
+      FORWARDED_ALLOW_IPS: 172.29.243.2
+      CORS_ORIGINS: https://${WEB_HOST:?set WEB_HOST}
+    networks:
+      default: {}
+      proxy:
+        ipv4_address: 172.29.243.3
+        aliases: [trusted-api]
+  gateway:
+    image: caddy:2-alpine
+    environment:
+      WEB_HOST: ${GATEWAY_PREFIX:-}${WEB_HOST:?set WEB_HOST}
+      API_HOST: ${GATEWAY_PREFIX:-}${API_HOST:?set API_HOST}
+    ports:
+      - "${GATEWAY_HTTP:-80}:80"
+      - "${GATEWAY_HTTPS:-443}:443"
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - gatewaydata:/data
+      - gatewayconfig:/config
+    networks:
+      proxy:
+        ipv4_address: 172.29.243.2
+      default: {}
+    restart: unless-stopped
+
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: 172.29.243.0/28
+volumes:
+  gatewaydata:
+  gatewayconfig:

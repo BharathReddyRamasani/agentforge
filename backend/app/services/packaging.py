@@ -1,6 +1,9 @@
 """Packaging service: builds ZIP archives for the download center."""
 
 import zipfile
+import os
+import uuid
+from filelock import FileLock
 from pathlib import Path
 
 from app.services import workspace
@@ -29,6 +32,11 @@ EXCLUDED_NAMES = {".DS_Store", "Thumbs.db"}
 
 
 def build_zip(project_id: int, kind: str) -> Path:
+    with FileLock(str(workspace.artifacts_dir(project_id) / "packaging.lock"), timeout=60):
+        return _build_zip(project_id, kind)
+
+
+def _build_zip(project_id: int, kind: str) -> Path:
     """Build (or rebuild) a ZIP archive for the given package kind."""
     if kind not in PACKAGE_NAMES:
         raise ValueError(f"Unknown package kind: {kind}")
@@ -43,15 +51,22 @@ def build_zip(project_id: int, kind: str) -> Path:
         "deployment": [("application/deployment", "deployment/")],
     }
 
-    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
+    temporary = target.with_name(target.name + "." + uuid.uuid4().hex + ".tmp")
+    with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as zf:
         added: set[str] = set()
 
         def _add_file(file: Path, arcname: str) -> None:
             # Never archive the archive being written, nor any other zip (prevents
             # self-inclusion corruption where the full package swallowed itself).
-            if file.resolve() == target.resolve():
+            if file.resolve() in {target.resolve(), temporary.resolve()}:
                 return
-            if file.suffix.lower() == ".zip":
+            name = file.name.casefold()
+            if file.is_symlink() or root.resolve() not in file.resolve().parents:
+                return
+            if name != ".env.example" and (name.startswith(".env") or name.endswith(".env")):
+                return
+            if name.endswith((".zip", ".tmp", ".lock", ".db", ".sqlite", ".sqlite3",
+                              "-wal", "-shm", "-journal", ".pem", ".key", ".pfx", ".p12")):
                 return
             if arcname in added or arcname in LEGACY_EXCLUDED:
                 return
@@ -98,6 +113,10 @@ def build_zip(project_id: int, kind: str) -> Path:
                 f = artifacts_root / name
                 if f.exists():
                     _add_file(f, f"artifacts/{name}")
+    if not added:
+        temporary.unlink(missing_ok=True)
+        raise ValueError("No deliverable files available")
+    os.replace(temporary, target)
     return target
 
 

@@ -32,7 +32,7 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(text).lower()).strip("_") or "items"
 
 
-def _seed_json(seed: dict) -> str:
+def _seed_json(seed: dict | str) -> str:
     """Serialize the store seed safely for inline <script> (breaks </script> jailbreaks)."""
     return json.dumps(seed, default=str).replace("<", "\\u003c")
 
@@ -404,8 +404,6 @@ def render_prototype(spec) -> str:
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(spec.app_name)} — Prototype</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   :root {{
     --primary: {esc(theme.primary_color)};
@@ -989,7 +987,13 @@ def render_prototype(spec) -> str:
     gap: 8px;
   }}
   .toast.show {{ transform: translateX(-50%) translateY(0); opacity: 1; }}
+  .screen {{ min-width: 0; overflow-wrap: anywhere; }}
+  .screen table {{ display: block; max-width: 100%; overflow-x: auto; }}
+  .proto-banner, .role-bar, .banner-actions {{ flex-wrap: wrap; }}
   @media (max-width: 640px) {{
+    .screen > * {{ min-width: 0; max-width: 100%; }}
+    .navbar {{ max-width: 100vw; }}
+
     .form-grid {{ grid-template-columns: 1fr; }}
     .form-grid label {{ grid-column: 1 / -1; }}
     .hero {{ padding: 32px 22px; }}
@@ -1055,7 +1059,7 @@ def render_prototype(spec) -> str:
     if (/cancel|failed|reject/.test(v)) return "Cancelled";
     return "Active";
   }}
-  var CURRENT = {json.dumps(first_screen)};
+  var CURRENT = {_seed_json(first_screen)};
   function showScreen(name) {{
     document.querySelectorAll('.screen').forEach(function (s) {{ s.classList.remove('active'); }});
     var el = null;

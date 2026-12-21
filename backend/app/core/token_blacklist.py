@@ -7,7 +7,8 @@ import time
 from app.core.security import decode_token_claims
 
 KEY_PREFIX = "agentforge:revoked:"
-MAX_TTL_S = 7 * 24 * 3600
+class RevocationUnavailable(RuntimeError):
+    pass
 
 
 def _key(token: str) -> str:
@@ -18,14 +19,14 @@ def revoke_token(token: str) -> bool:
     claims = decode_token_claims(token)
     if claims is None:
         return False
-    ttl = min(max(int(claims.get("exp", 0)) - int(time.time()), 60), MAX_TTL_S)
+    ttl = max(int(claims.get("exp", 0)) - int(time.time()), 1)
     try:
         from app.workers.queue import get_redis
 
         get_redis().set(_key(token), "1", ex=ttl)
         return True
-    except Exception:
-        return False
+    except Exception as exc:
+        raise RevocationUnavailable("Session verification temporarily unavailable") from exc
 
 
 def is_revoked(token: str) -> bool:
@@ -33,5 +34,5 @@ def is_revoked(token: str) -> bool:
         from app.workers.queue import get_redis
 
         return bool(get_redis().exists(_key(token)))
-    except Exception:
-        return False
+    except Exception as exc:
+        raise RevocationUnavailable("Session verification temporarily unavailable") from exc

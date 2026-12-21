@@ -1,0 +1,23 @@
+# Optional execution daemon for a containerized API and external worker.
+x-runner-client: &runner-client
+  DOCKER_HOST: ${SANDBOX_DOCKER_HOST:?set the dedicated TLS Docker daemon endpoint}
+  DOCKER_TLS_VERIFY: "1"
+  DOCKER_CERT_PATH: /run/agentforge-runner
+
+x-runner-certificates: &runner-certificates
+  type: bind
+  source: ${SANDBOX_CLIENT_CERTS:?set the TLS client certificate directory}
+  target: /run/agentforge-runner
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  backend:
+    environment: *runner-client
+    volumes:
+      - *runner-certificates
+  worker:
+    environment: *runner-client
+    volumes:
+      - *runner-certificates

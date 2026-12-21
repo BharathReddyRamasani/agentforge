@@ -6,7 +6,8 @@ pydantic==2.9.2
 email-validator==2.2.0
 pydantic-settings==2.6.1
 python-multipart==0.0.17
-langgraph==1.2.12
+numpy>=1.26.4,<3
+filelock>=3.16,<4
 bcrypt==4.2.1
 PyJWT==2.10.1
 redis==5.2.1

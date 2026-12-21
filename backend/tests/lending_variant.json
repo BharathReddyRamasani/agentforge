@@ -1,0 +1,53 @@
+{
+  "goal": "Let a reviewer exercise the complete lend \u2192 block duplicate \u2192 search \u2192 return \u2192 reload loop for studio equipment in one offline browser session.",
+  "screens": [
+    {
+      "name": "Loan Desk",
+      "purpose": "Single page for lending, searching and returning equipment by asset tag.",
+      "sections": [
+        "Lend form: asset tag input + borrower name input + 'Lend' button",
+        "Search bar: tag lookup showing borrower and status",
+        "Active loans table: tag, borrower, status, 'Return' action",
+        "Inline error banner for duplicate/invalid tag submissions"
+      ]
+    }
+  ],
+  "acceptance_criteria": [
+    "Lend: submitting an available asset tag with a borrower name records the loan and shows that tag as checked out.",
+    "Duplicate block: submitting a second loan for a tag that is already checked out is rejected and an inline error names the current borrower.",
+    "Search by tag: entering a checked-out tag displays the current borrower name and loan status.",
+    "Return: marking a checked-out tag returned clears the borrower and makes the tag available for a new loan.",
+    "Reload: after a full page reload all previously recorded loans remain visible and editable."
+  ],
+  "representative_data": [
+    "EQ-1 | available",
+    "EQ-2 | Taylor",
+    "EQ-3 | Jordan",
+    "EQ-4 | available"
+  ],
+  "interactions": [
+    "Type tag + borrower name, submit loan, see status flip to checked out",
+    "Submit an already checked-out tag and read the blocking error",
+    "Search a tag to reveal borrower and status",
+    "Click Return on a loan row and see the tag become available",
+    "Reload the page and confirm loan state is unchanged"
+  ],
+  "include": [
+    "Free-form unique asset tags",
+    "Client-side validation for empty tag/borrower",
+    "Responsive desktop/tablet layout"
+  ],
+  "out_of_scope": [
+    "Authentication and user accounts",
+    "Due dates, overdue alerts, notifications",
+    "Asset catalog administration and QR/barcode scanning",
+    "Borrower contact details",
+    "Multi-studio support",
+    "Reporting/export and real-time multi-user sync"
+  ],
+  "theme": {
+    "primary_color": "#4f46e5",
+    "accent_color": "#0ea5e9",
+    "background_color": "#f8fafc"
+  }
+}

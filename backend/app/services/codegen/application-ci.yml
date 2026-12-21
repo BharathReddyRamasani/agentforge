@@ -1,0 +1,50 @@
+name: Verify application
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          if test -f package-lock.json; then npm ci --ignore-scripts; else npm install --ignore-scripts; fi
+          npm run build
+        working-directory: frontend
+      - run: |
+          docker build -t generated-app:$GITHUB_SHA -f deployment/Dockerfile .
+          docker build -t generated-tests -f - . <<EOF
+          FROM generated-app:$GITHUB_SHA
+          USER root
+          RUN python -m pip install --no-cache-dir pytest httpx
+          COPY tests /app/tests
+          WORKDIR /app
+          USER app
+          EOF
+          docker run --rm --network=none --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=128 --memory=1g generated-tests python -m pytest -q tests
+      - if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          docker save generated-app:$GITHUB_SHA | gzip > application.tar.gz
+          sha256sum application.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: application-${{ github.sha }}
+          path: |
+            application.tar.gz
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

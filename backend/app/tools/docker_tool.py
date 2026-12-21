@@ -15,12 +15,14 @@ def sanitize_service_name(name: str) -> str:
 
 def dockerfile_content(app_name: str) -> str:
     return f"""FROM python:3.11-slim
-WORKDIR /app
+WORKDIR /app/backend
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/ .
+COPY frontend/dist/ /app/frontend/dist/
 ENV DATABASE_URL=sqlite:///./data/app.db
-RUN mkdir -p data
+RUN useradd --create-home app && mkdir -p data && chown app:app data
+USER app
 EXPOSE 8001
 CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8001"]
 """
@@ -31,9 +33,13 @@ def compose_content(app_name: str) -> str:
     return f"""services:
   db:
     image: postgres:16-alpine
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app"]
+      interval: 5s
+      retries: 12
     environment:
       POSTGRES_USER: app
-      POSTGRES_PASSWORD: app
+      POSTGRES_PASSWORD: ${{POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}}
       POSTGRES_DB: {service}
     volumes:
       - {service}_pgdata:/var/lib/postgresql/data
@@ -43,11 +49,13 @@ def compose_content(app_name: str) -> str:
       context: ..
       dockerfile: deployment/Dockerfile
     environment:
-      DATABASE_URL: postgresql://app:app@db:5432/{service}
+      JWT_SECRET: ${{JWT_SECRET:?set JWT_SECRET}}
+      DATABASE_URL: postgresql+psycopg://app:${{POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}}@db:5432/{service}
     ports:
       - "8001:8001"
     depends_on:
-      - db
+      db:
+        condition: service_healthy
 
 volumes:
   {service}_pgdata:
@@ -56,14 +64,16 @@ volumes:
 
 def env_template_content() -> str:
     return """DATABASE_URL=sqlite:///./data/app.db
-JWT_SECRET=change-me
+JWT_SECRET=
+POSTGRES_PASSWORD=
 """
 
 
 def start_script_content() -> str:
     return """@echo off
-pip install -r backend/requirements.txt
-python -m uvicorn main:app --reload --port 8001
+cd /d "%~dp0.."
+python -m pip install -r backend/requirements.txt || exit /b 1
+python -m uvicorn main:app --app-dir backend --port 8001
 """
 
 

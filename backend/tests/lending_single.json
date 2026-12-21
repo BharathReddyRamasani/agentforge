@@ -1,0 +1,52 @@
+{
+  "goal": "Demonstrate the core loan lifecycle (lend, block duplicate, search, return, persist) in an offline browser session.",
+  "screens": [
+    {
+      "name": "Loan Dashboard",
+      "purpose": "Single-page UI for all loan actions",
+      "sections": [
+        "Lend form: asset tag input, borrower name input, submit button",
+        "Search bar: asset tag input, search button",
+        "Result panel: shows tag, borrower, status (Available / Checked-out), Return button when checked-out",
+        "Error toast area for duplicate-loan attempts"
+      ]
+    }
+  ],
+  "acceptance_criteria": [
+    "Enter an available asset tag and borrower name, submit \u2192 loan recorded, tag shows Checked-out with borrower name.",
+    "Attempt to lend an already checked-out tag \u2192 error toast appears, loan not created.",
+    "Search a checked-out tag \u2192 panel displays borrower name and Checked-out status.",
+    "Click Return on a checked-out tag \u2192 tag becomes Available, borrower cleared.",
+    "Reload the page \u2192 all existing loans remain visible and functional."
+  ],
+  "representative_data": [
+    "CAM-001 \u2013 checked out to Alex",
+    "CAM-002 \u2013 available",
+    "CAM-003 \u2013 checked out to Sam"
+  ],
+  "interactions": [
+    "Lend form submission",
+    "Duplicate-loan validation",
+    "Tag search",
+    "Return button click",
+    "Page reload persistence check"
+  ],
+  "include": [
+    "localStorage persistence",
+    "Client-side validation",
+    "Responsive layout for desktop/tablet"
+  ],
+  "out_of_scope": [
+    "Authentication",
+    "Asset catalog management",
+    "Audit history",
+    "Real-time multi-user sync",
+    "Backend API",
+    "Docker/containerization"
+  ],
+  "theme": {
+    "primary_color": "#4f46e5",
+    "accent_color": "#0ea5e9",
+    "background_color": "#f8fafc"
+  }
+}

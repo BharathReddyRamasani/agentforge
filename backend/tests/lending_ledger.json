@@ -1,0 +1,65 @@
+{
+  "goal": "Let a reviewer exercise the core checkout loop end-to-end in an offline browser session: lend, block duplicate, search, return, and confirm persistence across reload.",
+  "screens": [
+    {
+      "name": "Loan Desk",
+      "purpose": "Create a loan and look up any asset tag",
+      "sections": [
+        "Asset tag input",
+        "Borrower name input",
+        "Lend button",
+        "Inline validation / duplicate-loan error banner",
+        "Search by tag field",
+        "Result card: status, borrower, loan timestamp"
+      ]
+    },
+    {
+      "name": "Active Loans",
+      "purpose": "Show every checked-out tag and allow returns",
+      "sections": [
+        "Table of tag, borrower, checked-out timestamp",
+        "Return button per row",
+        "Available-tag count summary",
+        "Empty state"
+      ]
+    }
+  ],
+  "acceptance_criteria": [
+    "Lending an available asset tag with a borrower name creates a loan and marks the tag checked out, shown in Active Loans.",
+    "Attempting to lend an already checked-out tag is rejected with a clear inline error and no second loan is created.",
+    "Searching a checked-out tag displays the borrower name and loan timestamp.",
+    "Returning a checked-out item clears the loan and the tag becomes available for a new loan immediately.",
+    "After a full page reload, all loans remain listed and search, return and new lending still work."
+  ],
+  "representative_data": [
+    "CAM-101 | Ava Ruiz | checked out 09:14",
+    "CAM-102 | Ben Ortiz | checked out 10:02",
+    "CAM-103 | available",
+    "CAM-104 | Chlo\u00e9 Nguyen | checked out 11:37",
+    "CAM-105 | available"
+  ],
+  "interactions": [
+    "Submit lend form with tag + borrower",
+    "Submit duplicate tag to see rejection message",
+    "Search by tag and read result card",
+    "Click Return on an active loan row",
+    "Reload the page and verify state is unchanged"
+  ],
+  "include": [
+    "localStorage persistence",
+    "Seed catalog of camera tags",
+    "Inline validation and empty states"
+  ],
+  "out_of_scope": [
+    "Authentication and roles",
+    "Equipment catalog admin CRUD",
+    "Due dates and overdue alerts",
+    "CSV/PDF export",
+    "Server deployment and multi-user sync"
+  ],
+  "theme": {
+    "primary_color": "#4f46e5",
+    "accent_color": "#0ea5e9",
+    "background_color": "#f8fafc"
+  }
+}

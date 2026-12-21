@@ -1,0 +1,17 @@
+**
+!frontend/
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/*.config.*
+!frontend/tsconfig.json
+!frontend/next-env.d.ts
+!frontend/app/**
+!frontend/components/**
+!frontend/hooks/**
+!frontend/lib/**
+!frontend/public/**
+!frontend/store/**
+!frontend/types/**
+**/.env*
+**/node_modules
+**/.next

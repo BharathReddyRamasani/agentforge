@@ -1,15 +1,18 @@
 """End-to-end engineering test: approve → autonomous engineering → COMPLETED.
 Runs inline (sync worker, mock LLM) with REAL generated-code test execution."""
 
-from tests.conftest import submit_requirement
+from tests.conftest import HOSPITAL_REQUIREMENT, submit_requirement
 
 
-def _drive_to_approval(client, headers, pid):
-    submit_requirement(client, headers, pid)
+def _drive_to_approval(client, headers, pid, requirement=HOSPITAL_REQUIREMENT):
+    submit_requirement(client, headers, pid, requirement)
     assert client.post(f"/api/projects/{pid}/requirements/analyze", headers=headers).status_code == 202
     assert client.post(f"/api/projects/{pid}/planning", headers=headers).status_code == 202
     assert client.post(f"/api/projects/{pid}/prototype/generate", headers=headers).status_code == 202
-    assert client.post(f"/api/projects/{pid}/prototype/approve", json={"comment": "ok"}, headers=headers).status_code == 200
+    workflow = client.get(f"/api/projects/{pid}/workflow", headers=headers).json()
+    assert workflow["status"] == "AWAITING_REVIEW", workflow.get("last_error")
+    approval = client.post(f"/api/projects/{pid}/prototype/approve", json={"comment": "ok"}, headers=headers)
+    assert approval.status_code == 200, approval.text
 
 
 def test_engineering_pipeline_to_completed(client, user_headers, project):
@@ -22,6 +25,10 @@ def test_engineering_pipeline_to_completed(client, user_headers, project):
     w = client.get(f"/api/projects/{pid}/workflow", headers=user_headers).json()
     assert w["status"] == "COMPLETED", w.get("last_error")
     assert w["progress"] == 100
+    assert w["execution_mode"] == "auto"
+    assert [d["engine"] for d in w["harness"]["decisions"][:2]] == ["Native", "Native"]
+    assert w["harness"]["tests_passed"] > 0
+    assert w["harness"]["record_smoke"].startswith("Create and reopen ")
 
     # All engineering stages completed
     stages = {s["key"]: s["status"] for s in w["stages"]}
@@ -73,6 +80,11 @@ def test_engineering_pipeline_to_completed(client, user_headers, project):
     assert r.status_code == 200
     assert r.headers["content-type"] == "application/zip"
     assert len(r.content) > 1000
+    import hashlib
+    assert hashlib.sha256(r.content).hexdigest() == w["harness"]["packages"]["full"]
+    package = ws.artifacts_dir(pid) / "AgentForge_Project.zip"
+    package.write_bytes(r.content + b"modified")
+    assert client.get(f"/api/projects/{pid}/download?type=full&token={token}").status_code == 409
 
     # Agent executions recorded across all 14 roles
     agents = client.get(f"/api/projects/{pid}/agents", headers=user_headers).json()
@@ -81,50 +93,20 @@ def test_engineering_pipeline_to_completed(client, user_headers, project):
         assert expected in names, expected
 
 
-def test_generated_backend_actually_runs(client, user_headers, project):
-    """Import the generated backend and exercise auth + CRUD for real (sandbox check)."""
-    import importlib
-    import os
-    import sys
-    import tempfile
-    from pathlib import Path
+def test_generated_backend_actually_runs(client, user_headers, project, monkeypatch):
+    """Execute generated auth, CRUD and ownership tests in the offline container."""
+    from app.services import workspace
+    from app.tools.isolated import run_isolated, source_payload
 
     pid = project["id"]
     _drive_to_approval(client, user_headers, pid)
-    client.post(f"/api/projects/{pid}/engineering/start", headers=user_headers)
-
-    from app.services import workspace as ws
-
-    backend_dir = ws.application_dir(pid) / "backend"
-    assert (backend_dir / "main.py").exists()
-
-    # Isolate the generated app: dedicated temp database (never the platform DB).
-    tmp_db = Path(tempfile.mkdtemp()) / "gen_manual.db"
-    prev_db_url = os.environ.get("DATABASE_URL")
-    os.environ["DATABASE_URL"] = f"sqlite:///{tmp_db.as_posix()}"
-    sys.path.insert(0, str(backend_dir))
-    try:
-        for mod in ("database", "models", "schemas", "security", "main"):
-            sys.modules.pop(mod, None)
-        import database
-
-        database.init_db()
-        gen_main = importlib.import_module("main")
-        from fastapi.testclient import TestClient
-
-        c = TestClient(gen_main.app)
-        assert c.get("/health").status_code == 200
-        email = "gen@example.com"
-        assert c.post("/api/auth/register", json={"name": "G", "email": email, "password": "genpass123"}).status_code == 201
-        token = c.post("/api/auth/login", json={"email": email, "password": "genpass123"}).json()["access_token"]
-        headers = {"Authorization": f"Bearer {token}"}
-        created = c.post("/api/users", json={"name": "Extra", "email": "extra@example.com"}, headers=headers)
-        assert created.status_code == 201, created.text
-        item_id = created.json()["id"]
-        assert c.get(f"/api/users/{item_id}", headers=headers).status_code == 200
-    finally:
-        sys.path.remove(str(backend_dir))
-        for mod in ("database", "models", "schemas", "security", "main"):
-            sys.modules.pop(mod, None)
-        if prev_db_url is not None:
-            os.environ["DATABASE_URL"] = prev_db_url
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "opencode_enabled", True)
+    assert client.post(f"/api/projects/{pid}/engineering/start", headers=user_headers,
+                       json={"execution_mode": "standard"}).status_code == 202
+    status = client.get(f"/api/projects/{pid}/workflow", headers=user_headers).json()
+    assert status["status"] == "COMPLETED", status["last_error"]
+    assert status["execution_mode"] == "standard"
+    assert all(d["reason"] == "Standard selected" for d in status["harness"]["decisions"])
+    output = run_isolated("tests", source_payload(workspace.application_dir(pid), ("backend", "tests")), 120)
+    assert "passed" in output

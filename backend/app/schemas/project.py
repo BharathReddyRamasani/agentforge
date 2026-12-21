@@ -2,17 +2,24 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.project import ProjectStatus
 
 
 class ProjectCreate(BaseModel):
+    @field_validator("name", mode="before")
+    @classmethod
+    def normalize_name(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
     name: str = Field(min_length=1, max_length=200)
-    description: str = ""
+    description: str = Field(default="", max_length=20000)
 
 
 class ProjectPublic(BaseModel):
+    project_number: int | None = None
     id: int
     name: str
     description: str
@@ -34,6 +41,14 @@ class RequirementInput(BaseModel):
     description: str = Field(min_length=10, max_length=20000)
 
 
+    @field_validator("description")
+    @classmethod
+    def require_text(cls, value):
+        if len(value.strip()) < 10:
+            raise ValueError("Describe the requirement in at least ten characters")
+        return value
+
+
 class RequirementPublic(BaseModel):
     id: int
     version: int
@@ -43,6 +58,13 @@ class RequirementPublic(BaseModel):
 
 
 class FeedbackInput(BaseModel):
+    prototype_version: int | None = Field(default=None, ge=1)
+    @field_validator("feedback", mode="before")
+    @classmethod
+    def trim_feedback(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
     feedback: str = Field(min_length=3, max_length=10000)
 
 

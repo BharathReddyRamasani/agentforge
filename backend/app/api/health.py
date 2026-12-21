@@ -1,6 +1,7 @@
 """Health and readiness probes."""
 
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.core.database import SessionLocal
@@ -30,13 +31,13 @@ def readiness():
         finally:
             db.close()
     except Exception as exc:
-        checks["database"] = f"error: {str(exc)[:200]}"
+        checks["database"] = "unavailable"
     try:
         from app.workers.queue import get_redis
 
         get_redis().ping()
         checks["queue"] = "ok"
     except Exception as exc:
-        checks["queue"] = f"error: {str(exc)[:200]}"
+        checks["queue"] = "unavailable"
     ready = all(v == "ok" for v in checks.values())
-    return {"ready": ready, "checks": checks}
+    return JSONResponse({"ready": ready, "checks": checks}, status_code=200 if ready else 503)

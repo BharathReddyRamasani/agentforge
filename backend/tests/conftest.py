@@ -13,6 +13,8 @@ TMP = Path(tempfile.mkdtemp(prefix="agentforge_test_"))
 os.environ["DATABASE_URL"] = f"sqlite:///{(TMP / 'test.db').as_posix()}"
 os.environ["REDIS_URL"] = "fakeredis://"
 os.environ["LLM_PROVIDER"] = "mock"
+os.environ["LLM_FREE_ONLY"] = "false"
+os.environ["OPENCODE_ENABLED"] = "false"
 os.environ["LLM_PRIMARY_PROVIDER"] = "mock"
 os.environ["LLM_FALLBACK_PROVIDER"] = ""   # disable live fallback in tests — mock handles all tasks
 os.environ["LLM_FALLBACK_MODEL"] = ""
@@ -53,6 +55,10 @@ def client():
 
 @pytest.fixture(autouse=True)
 def clean_db():
+    from app.agents.llm.resilience import circuits
+    from app.agents.llm.free import _health
+    _health.clear()
+    circuits.states.clear()
     reset_db()
     yield
 

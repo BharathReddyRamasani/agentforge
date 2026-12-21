@@ -68,3 +68,33 @@ def test_audit_trail_survives_project_delete(client, user_headers, project):
         assert db.query(AuditLog).filter(AuditLog.project_id == pid).count() == 0
     finally:
         db.close()
+
+
+def test_owner_numbers_and_removal(client, user_headers):
+    from tests.conftest import auth_headers_for
+    from app.core.config import settings
+    from pathlib import Path
+
+    def create(headers):
+        return client.post("/api/projects", headers=headers, json={"name": "New"}).raise_for_status().json()
+    other = auth_headers_for(client, "second-number@example.com")
+    first, second, independent = create(user_headers), create(user_headers), create(other)
+    assert [p["project_number"] for p in (first, second, independent)] == [1, 2, 1]
+    work = Path(settings.workspace_dir) / str(first["id"])
+    index = Path(settings.rag_dir) / f"project_{first['id']}.json"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_text("[]")
+    (work / "sample.txt").write_text("Private")
+    for item in (first, second):
+        assert client.delete(f"/api/projects/{item['id']}", headers=user_headers).status_code == 204
+    assert not work.exists() and not index.exists()
+    fresh = create(user_headers)
+    assert fresh["project_number"] == 1 and fresh["id"] > independent["id"]
+    assert create(other)["project_number"] == 2
+
+
+def test_generated_unique_keys_are_owner_scoped():
+    from app.services.codegen.database_sql import generate_models_py, generate_schema_sql
+    entities = [{"name": "Parcel", "fields": [("code", "string")], "unique_keys": ["code"]}]
+    assert "owner_id, func.lower(func.trim(code))" in generate_models_py(entities, "Dispatch")
+    assert "(owner_id, lower(trim(code)))" in generate_schema_sql(entities, "Dispatch")

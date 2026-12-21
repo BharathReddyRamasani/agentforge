@@ -55,6 +55,15 @@ PROVIDERS: dict[str, ProviderConfig] = {
         default_base_url="https://integrate.api.nvidia.com/v1",
         default_model="meta/llama-3.1-8b-instruct",
     ),
+    "sandbase": ProviderConfig(
+        name="sandbase", api_key_env="SANDBASE_API_KEY", base_url_env="",
+        default_base_url="https://api.sandbase.ai/v1",
+        default_model="deepseek/deepseek-v4.1-flash:free", structured_output=True,
+    ),
+    "groq": ProviderConfig(
+        name="groq", api_key_env="GROQ_API_KEY", base_url_env="",
+        default_base_url="https://api.groq.com/openai/v1", default_model="qwen/qwen3.8-27b",
+    ),
     "openai": ProviderConfig(
         name="openai",
         api_key_env="LLM_API_KEY",
@@ -65,10 +74,11 @@ PROVIDERS: dict[str, ProviderConfig] = {
     ),
     "gemini": ProviderConfig(
         name="gemini",
-        api_key_env="LLM_API_KEY",
+        api_key_env="GEMINI_API_KEY",
         base_url_env="LLM_BASE_URL",
         default_base_url="https://generativelanguage.googleapis.com",
-        default_model="gemini-1.5-flash",
+        default_model="gemini-3.5-flash-lite",
+        structured_output=True,
     ),
     "mock": ProviderConfig(
         name="mock",

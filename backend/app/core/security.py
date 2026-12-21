@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
+import hashlib
+import base64
 import jwt
 
 from app.core.config import settings
@@ -11,12 +13,16 @@ ALGORITHM = "HS256"
 
 
 def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    digest = base64.b64encode(hashlib.sha256(password.encode()).digest())
+    return "bcrypt-sha256:" + bcrypt.hashpw(digest, bcrypt.gensalt()).decode()
 
 
 def verify_password(password: str, password_hash: str) -> bool:
     try:
-        return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+        if password_hash.startswith("bcrypt-sha256:"):
+            digest = base64.b64encode(hashlib.sha256(password.encode()).digest())
+            return bcrypt.checkpw(digest, password_hash.removeprefix("bcrypt-sha256:").encode())
+        return bcrypt.checkpw(password.encode()[:72], password_hash.encode())
     except ValueError:
         return False
 

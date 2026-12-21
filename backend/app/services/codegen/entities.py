@@ -683,8 +683,14 @@ def normalize_entities(entities: list[dict]) -> list[dict]:
                 relations.append((r.get("from_entity", ""), r.get("to_entity", "")))
             else:
                 relations.append((r[0], r[1] if len(r) > 1 else ""))
+        keys = {field["name"] for field in e.get("fields", [])
+                if isinstance(field, dict) and field.get("unique_key")}
+        keys.update(e.get("unique_keys", []))
+        unique_keys = [name for name, typ in fields if name in keys and typ in ("string", "text")
+                       and name not in {"owner_id", "password", "password_hash", "role"} and class_name != "User"]
         normalized.append(
             {
+                **({"unique_keys": unique_keys} if unique_keys else {}),
                 "name": class_name,
                 "table": table_name,
                 "fields": fields,
@@ -711,4 +717,16 @@ def normalize_entities(entities: list[dict]) -> list[dict]:
             "description": "System user account",
         })
 
+    import keyword
+    names = set()
+    tables = set()
+    for entity in normalized:
+        identifiers = [entity["name"], entity["table"]] + [name for name, _ in entity["fields"]]
+        if any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or keyword.iskeyword(name) for name in identifiers):
+            raise ValueError("Schema contains an invalid code identifier")
+        if entity["name"] in names or entity["table"] in tables:
+            raise ValueError("Entity and table names must be unique")
+        names.add(entity["name"])
+        tables.add(entity["table"])
+        entity["fields"] = [(field, typ) for field, typ in entity["fields"] if field != "owner_id"]
     return normalized

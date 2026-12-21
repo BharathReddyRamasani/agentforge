@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Application sandbox · AgentForge</title>
+<style>
+body {margin:0;display:flex;flex-direction:column;height:100dvh;background:#101420;color:#e7ebff;font:14px system-ui}
+header {display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.6rem 1rem}
+button {color:#11172e;background:#c4f4de;border:0;border-radius:.55rem;padding:.65rem 1rem;cursor:pointer}
+#root {flex:1;border:0;width:100%;background:white}
+</style></head><body>
+<header><span role="status">Starting isolated application…</span><button hidden>Restart preview</button></header>
+<iframe id="root" title="Isolated application" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe>
+<script>
+const frame = document.querySelector("iframe");
+const statusLine = document.querySelector("span");
+const restart = document.querySelector("button");
+const url = new URL(location.href);
+url.search = "";
+history.replaceState(null,"",url);
+url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+url.pathname = url.pathname.replace(/preview\/?$/, "session");
+const socket = new WebSocket(url);
+socket.onmessage = event => {
+  const data = JSON.parse(event.data);
+  if (data.ready) {
+    frame.srcdoc = /*DOCUMENT*/;
+    statusLine.textContent = "Live sandbox · Use sample data. Session resets on reload.";
+  } else frame.contentWindow.postMessage(data, "*");
+};
+window.addEventListener("message", event => {
+  if (event.source === frame.contentWindow && event.origin === "null" && socket.readyState === 1)
+    socket.send(JSON.stringify(event.data));
+});
+socket.onclose = event => {
+  statusLine.textContent = event.code === 1008 ? "Sign in again or close another preview." :
+    "Sandbox stopped. Restart to open a fresh session.";
+  restart.hidden = false;
+};
+restart.onclick = () => location.reload();
+window.addEventListener("pagehide", () => socket.close());
+</script></body></html>

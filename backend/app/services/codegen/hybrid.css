@@ -1,0 +1,42 @@
+
+.af-shell{display:grid;grid-template-columns:minmax(13rem,22%) minmax(0,1fr);gap:clamp(1rem,3vw,3rem);align-items:start;min-height:100vh;max-width:94rem}
+.af-shell aside{position:sticky;top:1rem;display:grid;gap:.8rem;max-height:92vh;overflow:auto;padding:1rem 0}
+.af-shell aside strong{font-size:1.3rem;line-height:1.2;letter-spacing:-.04em}
+.af-shell aside small,.af-page>p{opacity:.72}
+.af-shell nav{display:grid;gap:.3rem}
+.af-shell nav button,.af-back{text-align:left;background:transparent;color:inherit;border:1px solid transparent}
+.af-shell nav button[aria-current=page]{background:var(--brand);color:var(--on-brand)}
+.af-shell nav button:hover,.af-back:not(:disabled):hover{border-color:var(--accent)}
+.af-shell aside output{margin:0;font-size:.8rem;opacity:.75;min-height:1.4rem}
+.af-shell main{margin:0;padding:0;min-width:0;display:grid;gap:1.4rem}
+.af-shell .af-page{margin:0;scroll-margin-block:1rem;min-width:0;padding:clamp(1rem,3.5vw,2.5rem);border:1px solid #cbd5e1;border-radius:1.35rem;background:#fff;color:#172135;box-shadow:0 10px 34px #22305108}
+.af-page:focus{outline:2px solid var(--brand);outline-offset:2px}
+.af-page h2{font-size:clamp(1.45rem,3vw,2rem)}
+.af-page>p{max-width:65ch;margin:0 0 1.4rem}
+.af-content,.af-records,.af-stack{display:grid;gap:1rem;min-width:0}
+.af-content>*{min-width:0;max-width:100%}
+.af-content>button{justify-self:start}
+.af-content input,.af-content select,.af-content textarea{width:100%;border:1px solid #cbd5e1;background:#f8fafc}
+.af-content output{margin:0}
+.af-result{padding:.8rem;background:#f1f5f9;border-radius:.65rem}
+.af-result:has(output:empty){display:none}
+.af-records,.af-content .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))}
+.af-records h3{grid-column:1/-1}
+.af-content article{display:grid;gap:.6rem;align-content:start}
+.af-content button{min-height:42px}
+.af-content button.secondary{background:#edf1fb;color:#172135}
+.af-content .af-price{font-size:1.5rem;letter-spacing:-.04em}
+.af-content .af-photo{width:100%;height:10rem;object-fit:cover}
+@media(max-width:760px){
+ .af-shell{display:block;padding:.8rem}
+ .af-shell aside{top:0;background:var(--bg);z-index:3;gap:.35rem;max-height:35vh;padding:.55rem 0}
+ .af-shell aside strong{font-size:1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .af-shell nav{display:flex;flex-wrap:nowrap;overflow:auto;max-width:100%;padding-bottom:.25rem}
+ .af-shell nav button{flex:none;font-size:.84rem;padding:.55rem .7rem}
+ .af-shell aside{grid-template-columns:minmax(0,1fr) auto}
+ .af-shell aside small,.af-shell nav{grid-column:1/-1}
+ .af-back{grid-row:1;grid-column:2;padding:.2rem .5rem}
+ .af-shell aside output{grid-column:1/-1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .af-shell .af-page{scroll-margin-block:36vh}
+ .af-shell :is(input,textarea,select,button,output){scroll-margin-top:36vh}
+}

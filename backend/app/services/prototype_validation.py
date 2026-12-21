@@ -39,10 +39,18 @@ class ValidationReport:
         return {"verdict": self.verdict, "checks": [c.dump() for c in self.checks]}
 
     def summary(self) -> str:
-        failed = [c.name for c in self.checks if c.mandatory and c.status == "fail"]
-        if not failed:
+        parts = []
+        for c in self.checks:
+            if c.mandatory and c.status == "fail":
+                detail = c.detail or ""
+                if "ValueError:" in detail:
+                    detail = detail[detail.index("ValueError:"):]
+                elif len(detail) > 1000:
+                    detail = detail[-1000:]
+                parts.append(f"{c.name} ({detail})")
+        if not parts:
             return "all mandatory checks passed"
-        return "mandatory checks failed: " + ", ".join(failed)
+        return "mandatory checks failed: " + "; ".join(parts)
 
 
 class _Doc(HTMLParser):
@@ -295,7 +303,7 @@ def validate_prototype_html(path: str | Path, spec: dict | None = None) -> Valid
     if static_hollow:
         checks.append(Check("lists_have_empty_state", True, "fail", f"{len(static_hollow)} table(s) with headers but zero rows and no empty state"))
     elif not bound and not doc.tbodys:
-        checks.append(Check("lists_have_empty_state", True, "fail", "no data tables found"))
+        checks.append(Check("lists_have_empty_state", False, "skip", "This prototype uses no HTML tables"))
     else:
         checks.append(Check("lists_have_empty_state", True, "pass", f"{len(bound)} bound table(s) with store-driven empty states"))
 
@@ -374,3 +382,72 @@ def validate_prototype_html(path: str | Path, spec: dict | None = None) -> Valid
     # not run (e.g. no node binary) must not masquerade as a failure — nor as a pass.
     verdict = "fail" if failed_mandatory else "pass"
     return ValidationReport(verdict, checks)
+
+
+def alternate_reservation_checks(journeys):
+    """Probe a second declared time without changing the agent's saved checks."""
+    import re
+    from copy import deepcopy
+
+    for journey in journeys:
+        steps = journey["steps"]
+        for i, step in enumerate(steps):
+            if step["action"] != "select":
+                continue
+            value = step.get("value", "")
+            if not re.fullmatch(r"\d{1,2}:\d{2}(?: ?[AP]M)?", value, re.I):
+                continue
+            other = next((s for s in step.get("choices", []) if s != value
+                          and re.fullmatch(r"\d{1,2}:\d{2}(?: ?[AP]M)?", s, re.I)), None)
+            if not other:
+                continue
+            tail = steps[i+1:]
+            if [s["action"] for s in tail] != ["click", "expect", "click", "expect"]:
+                continue
+            if not (tail[1]["value"] == "Booked " + value and tail[3]["value"] == "Cancelled " + value):
+                continue
+            probe = deepcopy(journey)
+            probe["name"] += " (alternate time)"
+            probe["steps"][i]["value"] = other
+            probe["steps"][-3]["value"] = "Booked " + other
+            probe["steps"][-1]["value"] = "Cancelled " + other
+            yield probe
+            return
+
+
+def validate_review_candidate(path, spec):
+    from app.tools.isolated import SandboxUnavailable, run_isolated
+
+    authored = "source" in spec
+    report = ValidationReport("pass") if authored else validate_prototype_html(path, spec)
+    if report.verdict != "pass":
+        return report
+    report.checks = [check for check in report.checks if check.name != "runtime_console_errors"]
+    try:
+        html = Path(path).read_text(encoding="utf-8")
+        if authored:
+            from app.schemas.prototype import WorkingPrototype
+            from app.services.codegen.working_prototype import html_digest, preview_policy, render_working_prototype
+            pinned = WorkingPrototype.model_validate(spec)
+            matches = (html_digest(html) == pinned.html_sha256 if pinned.html_sha256
+                       else html == render_working_prototype(pinned.app_name, pinned.source))
+            if not pinned.journeys or not matches:
+                raise ValueError("Review artifact differs from the recorded source or has no journeys")
+        journeys = list(spec.get("journeys", []))
+        if authored and pinned.source.markup.startswith('<div class="af-shell" data-af-hybrid="1">'):
+            from app.services.codegen.hybrid import navigation_check
+            journeys.extend(list(alternate_reservation_checks(journeys)))
+            journeys.insert(0, navigation_check(spec["screens"]))
+        result = run_isolated("browser", {
+            "html": html, "journeys": journeys,
+            "preview_policy": preview_policy("") if authored else "",
+            "screens": [screen["name"] for screen in spec["screens"]],
+        }, timeout=180)
+        report.checks.append(Check("browser_journeys" if authored else "browser_navigation", True, "pass", result.strip()))
+    except SandboxUnavailable as exc:
+        report.verdict = "fail"
+        report.checks.append(Check("validation_runtime", True, "fail", str(exc)))
+    except (OSError, RuntimeError, KeyError, ValueError) as exc:
+        report.verdict = "fail"
+        report.checks.append(Check("browser_journeys" if authored else "browser_navigation", True, "fail", str(exc)))
+    return report

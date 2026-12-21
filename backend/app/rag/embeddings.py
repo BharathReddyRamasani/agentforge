@@ -31,14 +31,18 @@ class TfidfEmbedding(BaseEmbedding):
 
     def _fit(self, corpus: list[str]) -> tuple[dict[str, int], np.ndarray]:
         vocab: dict[str, int] = {}
+        from collections import Counter
+        frequencies = Counter()
         for doc in corpus:
-            for tok in set(tokenize(doc)):
+            tokens = set(tokenize(doc))
+            frequencies.update(tokens)
+            for tok in tokens:
                 if tok not in vocab:
                     vocab[tok] = len(vocab)
         n_docs = max(len(corpus), 1)
         idf = np.zeros(len(vocab), dtype=np.float32)
         for tok, idx in vocab.items():
-            df = sum(1 for doc in corpus if tok in set(tokenize(doc)))
+            df = frequencies[tok]
             idf[idx] = math.log((1 + n_docs) / (1 + df)) + 1.0
         return vocab, idf
 

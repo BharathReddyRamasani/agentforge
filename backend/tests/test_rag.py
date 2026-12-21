@@ -15,6 +15,26 @@ def test_chunk_text_splits_long_content():
     assert len(chunk_text("short")) == 1
 
 
+def test_reindex_replaces_same_version_and_preserves_explicit_history(tmp_path):
+    pipeline = RAGPipeline(VectorStore(str(tmp_path)))
+    pipeline.index_artifact(1, "plan", 1, 1, "plan", "planner", "Old booking flow")
+    pipeline.index_artifact(1, "plan", 1, 1, "plan", "planner", "Corrected booking flow")
+    pipeline.index_artifact(1, "plan", 2, 2, "plan", "planner", "Approved booking flow")
+    assert pipeline.store.count(1) == 2
+    assert all(block.version == 2 for block in pipeline.retrieve(1, "booking"))
+    assert pipeline.retrieve(1, "booking", version=1)[0].text == "Corrected booking flow"
+    assert pipeline.retrieve(2, "booking") == []
+
+
+def test_corrupt_namespace_is_reported_and_preserved(tmp_path):
+    path = tmp_path / "project_1.json"
+    path.write_text("{broken")
+    import pytest
+    with pytest.raises(ValueError):
+        VectorStore(str(tmp_path)).add(1, "plan", 1, 1, "plan", "planner", "new")
+    assert path.read_text() == "{broken"
+
+
 def test_vector_store_retrieval_ranking():
     store = VectorStore(base_dir=tempfile.mkdtemp())
     store.add(1, "plan", 0, 1, "plan", "planning", "The prototype has login, dashboard and appointment booking screens")

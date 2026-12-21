@@ -1,0 +1,4 @@
+# Keep Linux container entrypoints executable across Windows checkouts.
+*.sh text eol=lf
+*.png binary
+*.webp binary

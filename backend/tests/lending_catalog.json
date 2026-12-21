@@ -1,0 +1,66 @@
+{
+  "goal": "Let a reviewer run the full lend \u2192 block \u2192 search \u2192 return \u2192 reload loop for studio equipment in an offline browser session.",
+  "screens": [
+    {
+      "name": "Loan Desk",
+      "purpose": "Check out equipment and see current status",
+      "sections": [
+        "Asset tag input",
+        "Borrower name input",
+        "Lend button with inline validation",
+        "Active loans table with tag, borrower, time out, Return action",
+        "Status banner for success/conflict messages"
+      ]
+    },
+    {
+      "name": "Tag Lookup",
+      "purpose": "Find a tag and return the item",
+      "sections": [
+        "Search by asset tag field",
+        "Result card showing status, borrower, checked-out time",
+        "Return item button",
+        "Empty/not-found state"
+      ]
+    }
+  ],
+  "acceptance_criteria": [
+    "Lending an available asset tag with a borrower name records the loan and the tag immediately shows as checked out in the active loans list",
+    "Attempting to lend an already checked-out tag is rejected with a clear conflict error naming the current borrower, and no duplicate loan is created",
+    "Searching an asset tag displays the current borrower and status; an unknown tag shows a not-found state",
+    "Returning an item clears the borrower, marks the tag available, and the same tag can then be lent to a new borrower",
+    "After recording loans, reloading the page restores all loan records and statuses from persistent storage",
+    "Blank or whitespace-only asset tag or borrower name is rejected with an inline field error and no loan is created",
+    "The whole lend/search/return flow is operable by keyboard with labeled inputs, visible focus, and status/error messages announced via an ARIA live region"
+  ],
+  "representative_data": [
+    "CAM-101 | Sony FX6 | Available",
+    "CAM-102 | Canon C70 | Borrowed by Dana Ruiz",
+    "CAM-103 | Blackmagic Pocket 6K | Available",
+    "CAM-104 | RED Komodo | Borrowed by Leo Park",
+    "LGT-210 | Aputure 600d | Available"
+  ],
+  "interactions": [
+    "Submit lend form and observe success or conflict banner",
+    "Search a tag and view borrower detail",
+    "Click Return and confirm the tag flips to available",
+    "Reload the browser tab and confirm loans persist",
+    "Tab through the form and trigger validation errors"
+  ],
+  "include": [
+    "Client-side persistence via localStorage",
+    "Seeded sample equipment tags",
+    "Responsive desktop/tablet layout"
+  ],
+  "out_of_scope": [
+    "Authentication and user roles",
+    "Asset catalog CRUD",
+    "Loan history and overdue notifications",
+    "Real-time multi-user sync",
+    "Backend deployment and hosting"
+  ],
+  "theme": {
+    "primary_color": "#4f46e5",
+    "accent_color": "#0ea5e9",
+    "background_color": "#f8fafc"
+  }
+}

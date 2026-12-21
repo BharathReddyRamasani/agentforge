@@ -16,6 +16,7 @@ htmlcov/
 # Environment / secrets
 .env
 .env.*
+!.env.example
 *.env.local
 backend/.env
 frontend/.env.local
@@ -67,3 +68,46 @@ desktop.ini
 .vscode/
 *.swp
 *.swo
+
+# Local credentials, provider settings and certificates
+.envrc
+*.p12
+*.pfx
+*.jks
+*.crt
+*.cer
+*.kubeconfig
+.npmrc
+.pypirc
+secrets/
+credentials.json
+service-account*.json
+*.tfstate*
+
+# Local database sidecars, locks and release packages
+*.db-*
+*.sqlite-*
+*.sqlite3-*
+*.db.*.lock
+*.zip
+*.tar.gz
+*.bak
+*.orig
+
+# Verification output and generated reports
+/backend/report.xml
+/frontend/verification/**/*.png
+/docs/function-inventory.csv
+playwright-report/
+test-results/
+coverage/
+.coverage.*
+.cache/
+
+# Machine-local notes and previous implementation handoffs
+/.claude/
+/.freebuff/
+/docs/IMPLEMENTATION_PROGRESS.md
+/docs/MANUS_INTEGRATION_CHANGES.md
+/docs/FRONTEND_IMPLEMENTATION_REPORT.md
+/frontend/FRONTEND_TRANSFORMATION.md

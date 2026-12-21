@@ -57,20 +57,8 @@ class RAGPipeline:
         metadata: dict | None = None,
     ) -> int:
         """Chunk + index a project artifact. Returns number of chunks indexed."""
-        count = 0
-        for chunk in chunk_text(text):
-            self.store.add(
-                project_id=project_id,
-                artifact_type=artifact_type,
-                artifact_id=artifact_id,
-                version=version,
-                stage=stage,
-                source=source,
-                text=chunk,
-                metadata=metadata,
-            )
-            count += 1
-        return count
+        return len(self.store.put_chunks(project_id, artifact_type, artifact_id, version, stage,
+                                         source, chunk_text(text), metadata))
 
     def retrieve(
         self,
@@ -79,6 +67,7 @@ class RAGPipeline:
         artifact_types: list[str] | None = None,
         stage: str | None = None,
         top_k: int | None = None,
+        version: int | None = None,
     ) -> list[ContextBlock]:
         """Retrieve relevant project context, ranked by relevance."""
         results: list[RetrievedChunk] = self.store.search(
@@ -87,6 +76,7 @@ class RAGPipeline:
             artifact_types=artifact_types,
             stage=stage,
             top_k=top_k,
+            version=version,
         )
         return [
             ContextBlock(

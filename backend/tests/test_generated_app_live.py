@@ -27,7 +27,7 @@ def _free_port() -> int:
 
 def _launch(p):
     try:
-        return p.chromium.launch()
+        return p.chromium.launch(channel=os.getenv("FRONTEND_TEST_BROWSER"))
     except Exception as exc:
         pytest.skip(f"chromium unavailable: {exc}")
 
@@ -59,26 +59,17 @@ def live_generated_app():
         p.write_text(content, encoding="utf-8")
 
     # Real Vite production build of the generated frontend
-    npm = None
-    import shutil
+    from app.tools.frontend_build import build_frontend
 
-    npm = shutil.which("npm") or shutil.which("npm.cmd")
-    if npm is None:
-        pytest.skip("npm unavailable")
-    fe = app_root / "frontend"
-    try:
-        subprocess.run([npm, "install", "--no-audit", "--no-fund", "--loglevel", "error"], cwd=str(fe), timeout=600, check=True)
-        subprocess.run([npm, "run", "build", "--loglevel", "error"], cwd=str(fe), timeout=300, check=True)
-    except (subprocess.CalledProcessError, Exception) as exc:
-        pytest.skip(f"Host OS security policy blocked native build in temp dir: {exc}")
-    assert (fe / "dist" / "index.html").exists()
+    build = build_frontend(app_root)
+    assert build.ok, build.output
 
     # Real backend serving API + built SPA, isolated sqlite file
     port = _free_port()
     db_file = tmp / "genapp.db"
     env = dict(os.environ)
     env["DATABASE_URL"] = f"sqlite:///{db_file.as_posix()}"
-    env["JWT_SECRET"] = "genapp-test-secret"
+    env["JWT_SECRET"] = os.urandom(32).hex()
     env["PYTHONPATH"] = str(backend_dir) + os.pathsep + env.get("PYTHONPATH", "")
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(port)],

@@ -37,8 +37,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://agentforge:agentforge@postgres:5432/agentforge
       REDIS_URL: redis://redis:6379/0
-      WORKER_MODE: thread
-      APP_ENV: production
+      WORKER_MODE: external
+      APP_ENV: development
     ports:
       - "8000:8000"
     depends_on:
@@ -60,7 +60,7 @@ services:
       DATABASE_URL: postgresql+psycopg://agentforge:agentforge@postgres:5432/agentforge
       REDIS_URL: redis://redis:6379/0
       WORKER_MODE: external
-      APP_ENV: production
+      APP_ENV: development
     command: ["python", "-m", "app.workers.worker"]
     depends_on:
       postgres:

@@ -75,6 +75,7 @@ def test_per_agent_env_override(monkeypatch):
     from types import SimpleNamespace
 
     fake = SimpleNamespace(
+        app_env="test",
         llm_primary_provider="", llm_provider="mock", llm_model="m",
         llm_fallback_provider="", llm_fallback_model="",
     )
@@ -215,6 +216,7 @@ def test_no_fallback_configured_fails_clearly(monkeypatch):
     from types import SimpleNamespace
 
     fake = SimpleNamespace(
+        app_env="test",
         llm_primary_provider="", llm_provider="openrouter", llm_model="m",
         llm_fallback_provider="", llm_fallback_model="",
     )
@@ -242,3 +244,49 @@ def test_no_raw_error_leaks_provider_keys():
     err = LLMError("boom", provider="openrouter", model="m", details={"x": 1})
     assert "sk-" not in err.public_message()
     assert isinstance(err.public_message(), str)
+
+def test_exhausted_structured_output_uses_configured_secondary_model():
+    primary = OpenRouterProvider(api_key="test", model="first", transport=_transport(lambda _: _chat_response("invalid")))
+    secondary = OpenRouterProvider(api_key="test", model="second", transport=_transport(lambda _: _chat_response('{"answer":"ok"}')))
+    result, usage = FallbackLLMProvider(primary, secondary).complete_json("task", {"input": {}}, TinySchema, "task", 0)
+    assert result.answer == "ok"
+    assert usage["provider"] == "openrouter" and usage["model"] == "second"
+
+
+def test_component_recovery_accepts_fenced_block_with_preamble_and_raw_css():
+    from pydantic import Field, create_model
+
+    MarkupModel = create_model("PrototypeMarkup", markup=(str, Field(min_length=1)))
+    CssModel = create_model("PrototypeCss", css=(str, Field(min_length=1)))
+    p_html = OpenRouterProvider(
+        api_key="k",
+        model="m",
+        transport=_transport(lambda _: _chat_response('Here is the HTML:\n```html\n<main><button data-testid="go">Go</button></main>\n```')),
+    )
+    m1, _ = p_html.complete_json("sys", {"input": {"requested_component": "markup"}}, MarkupModel, "implement_working_prototype", 0)
+    assert '<button data-testid="go">Go</button>' in m1.markup
+
+    p_css = OpenRouterProvider(
+        api_key="k",
+        model="m",
+        transport=_transport(lambda _: _chat_response("body { color: #111; }")),
+    )
+    m2, _ = p_css.complete_json("sys", {"input": {"requested_component": "css"}}, CssModel, "implement_working_prototype", 0)
+    assert "color: #111" in m2.css
+
+
+def test_render_working_prototype_strips_external_links_and_scripts():
+    from app.schemas.prototype import PrototypeSource
+    from app.services.codegen.working_prototype import render_working_prototype
+
+    html = render_working_prototype(
+        "Clean",
+        PrototypeSource(
+            markup='<link rel="stylesheet" href="/x.css"><main>OK</main><script src="/bad.js"></script>',
+            css="main{color:#000}",
+            javascript="console.log('ok');",
+        ),
+    )
+    assert "/x.css" not in html
+    assert "/bad.js" not in html
+    assert "overflow-x:clip" in html

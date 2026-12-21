@@ -1,0 +1,265 @@
+{
+  "scope": {
+    "goal": "Allow staff to lend cameras by entering a unique asset tag and borrower name, block double loans, search by tag to view borrower and return items, and persist loan data across page reloads.",
+    "screens": [
+      {
+        "name": "Lend Equipment",
+        "purpose": "Enter a unique asset tag and borrower name to lend a camera.",
+        "sections": []
+      },
+      {
+        "name": "Search by Tag",
+        "purpose": "Search by tag to view the current borrower and return the item to available status.",
+        "sections": []
+      }
+    ],
+    "acceptance_criteria": [
+      "Staff can successfully lend a camera by entering a unique asset tag and borrower name",
+      "System prevents a second loan for an already checked-out tag and displays an error",
+      "Searching by tag displays the current borrower and equipment status",
+      "Returning an item via tag search marks it as available for new loans",
+      "Loan data persists after page reload without manual data entry"
+    ],
+    "representative_data": [
+      "Camera asset tag: CAM-001, Borrower: Alice",
+      "Camera asset tag: CAM-002, Borrower: Bob"
+    ],
+    "interactions": [
+      "Submit tag and borrower name to initiate a loan",
+      "Search by tag to retrieve borrower info",
+      "Mark item as returned to make it available again"
+    ],
+    "include": [],
+    "out_of_scope": [],
+    "theme": {
+      "primary_color": "#4f46e5",
+      "accent_color": "#0ea5e9",
+      "background_color": "#f8fafc"
+    }
+  },
+  "journeys": [
+    {
+      "name": "Lend camera with unique tag and borrower",
+      "criteria": [
+        1,
+        2
+      ],
+      "steps": [
+        {
+          "action": "click",
+          "target": "nav-lend-equipment",
+          "value": "",
+          "filename": ""
+        },
+        {
+          "action": "fill",
+          "target": "asset-tag-input",
+          "value": "CAM-001",
+          "filename": ""
+        },
+        {
+          "action": "fill",
+          "target": "borrower-name-input",
+          "value": "Alice",
+          "filename": ""
+        },
+        {
+          "action": "click",
+          "target": "lend-btn",
+          "value": "",
+          "filename": ""
+        },
+        {
+          "action": "expect",
+          "target": "lend-result",
+          "value": "Saved CAM-001 Alice",
+          "filename": ""
+        },
+        {
+          "action": "fill",
+          "target": "asset-tag-input",
+          "value": "CAM-001",
+          "filename": ""
+        },
+        {
+          "action": "fill",
+          "target": "borrower-name-input",
+          "value": "Carol",
+          "filename": ""
+        },
+        {
+          "action": "click",
+          "target": "lend-btn",
+          "value": "",
+          "filename": ""
+        },
+        {
+          "action": "expect",
+          "target": "lend-result",
+          "value": "Already exists CAM-001 Carol",
+          "filename": ""
+        }
+      ],
+      "session": "anonymous",
+      "persists_record": true,
+      "after_reload": [
+        {
+          "action": "click",
+          "target": "nav-search-by-tag",
+          "value": "",
+          "filename": ""
+        },
+        {
+          "action": "fill",
+          "target": "search-tag-input",
+          "value": "CAM-001",
+          "filename": ""
+        },
+        {
+          "action": "click",
+          "target": "search-btn",
+          "value": "",
+          "filename": ""
+        },
+        {
+          "action": "expect",
+          "target": "search-result",
+          "value": "CAM-001 - Alice - Checked out",
+          "filename": ""
+        }
+      ],
+      "screen": "Lend Equipment",
+      "local_actions": []
+    },
+    {
+      "name": "Return item via tag search",
+      "criteria": [
+        3,
+        4
+      ],
+      "steps": [
+        {
+          "action": "click",
+          "target": "nav-search-by-tag",
+          "value": "",
+          "filename": ""
+        },
+        {
+          "action": "fill",
+          "target": "search-tag-input",
+          "value": "CAM-002",
+          "filename": ""
+        },
+        {
+          "action": "click",
+          "target": "search-btn",
+          "value": "",
+          "filename": ""
+        },
+        {
+          "action": "expect",
+          "target": "search-result",
+          "value": "CAM-002 - Bob - Checked out",
+          "filename": ""
+        },
+        {
+          "action": "click",
+          "target": "return-btn",
+          "value": "",
+          "filename": ""
+        },
+        {
+          "action": "expect",
+          "target": "return-result",
+          "value": "Deleted CAM-002 Bob",
+          "filename": ""
+        },
+        {
+          "action": "click",
+          "target": "search-btn",
+          "value": "",
+          "filename": ""
+        },
+        {
+          "action": "expect",
+          "target": "search-result",
+          "value": "0 results",
+          "filename": ""
+        }
+      ],
+      "session": "anonymous",
+      "persists_record": false,
+      "after_reload": [],
+      "screen": "Search by Tag",
+      "local_actions": []
+    },
+    {
+      "name": "Lend second camera and persist across reload",
+      "criteria": [
+        5
+      ],
+      "steps": [
+        {
+          "action": "click",
+          "target": "nav-lend-equipment",
+          "value": "",
+          "filename": ""
+        },
+        {
+          "action": "fill",
+          "target": "asset-tag-input",
+          "value": "CAM-003",
+          "filename": ""
+        },
+        {
+          "action": "fill",
+          "target": "borrower-name-input",
+          "value": "Dana",
+          "filename": ""
+        },
+        {
+          "action": "click",
+          "target": "lend-btn",
+          "value": "",
+          "filename": ""
+        },
+        {
+          "action": "expect",
+          "target": "lend-result",
+          "value": "Saved CAM-003 Dana",
+          "filename": ""
+        }
+      ],
+      "session": "anonymous",
+      "persists_record": true,
+      "after_reload": [
+        {
+          "action": "click",
+          "target": "nav-search-by-tag",
+          "value": "",
+          "filename": ""
+        },
+        {
+          "action": "fill",
+          "target": "search-tag-input",
+          "value": "CAM-003",
+          "filename": ""
+        },
+        {
+          "action": "click",
+          "target": "search-btn",
+          "value": "",
+          "filename": ""
+        },
+        {
+          "action": "expect",
+          "target": "search-result",
+          "value": "CAM-003 - Dana - Checked out",
+          "filename": ""
+        }
+      ],
+      "screen": "Lend Equipment",
+      "local_actions": []
+    }
+  ]
+}

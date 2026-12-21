@@ -8,6 +8,7 @@ class FieldDef(BaseModel):
     type: str = "string"
     primary_key: bool = False
     nullable: bool = True
+    unique_key: bool = False
 
 
 class RelationDef(BaseModel):
@@ -24,9 +25,15 @@ class EntityDef(BaseModel):
     description: str = ""
 
 
+class SeedTable(BaseModel):
+    entity: str
+    records: list[dict] = []
+
+
 class DatabaseSchemaResult(BaseModel):
     """Database schema produced by the Database Agent."""
 
     entities: list[EntityDef] = Field(min_length=1)
     indexes: list[str] = []
+    seed_records: list[SeedTable] = []
     notes: str = ""

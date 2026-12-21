@@ -92,21 +92,16 @@ def test_superseded_job_exits_quietly(client, user_headers, project):
         db.close()
 
 
-def test_startup_recovers_lost_analyze_trigger(client, user_headers, project):
-    from app.core.database import SessionLocal
-    from app.models.project import Project, WorkflowState
-    from app.main import _recover_stale_job_leases
+def test_worker_recovers_persisted_job_without_redis_notification(client, user_headers, project):
+    from unittest.mock import patch
+    from app.workers.jobs import dispatch, pending_leases
 
     pid = project["id"]
     submit_requirement(client, user_headers, pid)
-    db = SessionLocal()
-    try:
-        wf = db.query(WorkflowState).filter(WorkflowState.project_id == pid).first()
-        wf.job_id = "analyze-deadprocess"
-        db.commit()
-    finally:
-        db.close()
-    _recover_stale_job_leases()
+    with patch("app.workers.queue.JobQueue.enqueue", side_effect=ConnectionError):
+        assert client.post(f"/api/projects/{pid}/analyze", headers=user_headers).status_code == 202
+    lease, = pending_leases()
+    dispatch(lease)
     w = client.get(f"/api/projects/{pid}/workflow", headers=user_headers).json()
     assert w["status"] == "PLANNING", w
     assert client.get(f"/api/projects/{pid}/analysis", headers=user_headers).status_code == 200

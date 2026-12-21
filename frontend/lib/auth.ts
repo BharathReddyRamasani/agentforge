@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { create } from "zustand";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import type { User } from "@/types";
 
 const TOKEN_KEY = "agentforge_token";
@@ -12,6 +12,7 @@ interface AuthState {
   token: string | null;
   user: User | null;
   initialized: boolean;
+  sessionError: string | null;
   init: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, name: string, password: string) => Promise<void>;
@@ -27,7 +28,9 @@ export const useAuth = create<AuthState>((set) => ({
   token: null,
   user: null,
   initialized: false,
+  sessionError: null,
   init: async () => {
+    set({sessionError: null});
     const token = getToken();
     if (!token) {
       set({ initialized: true });
@@ -37,7 +40,11 @@ export const useAuth = create<AuthState>((set) => ({
       const user = await api.me(token);
       set({ token, user, initialized: true });
       localStorage.setItem(USER_KEY, JSON.stringify(user));
-    } catch {
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 401)) {
+        set({ sessionError: "Your workspace session could not be verified. Check the connection and try again.", initialized: false });
+        return;
+      }
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(USER_KEY);
       set({ token: null, user: null, initialized: true });

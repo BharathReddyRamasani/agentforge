@@ -5,12 +5,33 @@ errors, and normalized errors. An httpx client (or transport) can be injected fo
 tests — production paths always use real network I/O with a timeout.
 """
 
+import asyncio
+from contextvars import ContextVar
 import random
 import time
 
 import httpx
 
-from app.agents.llm.base import LLMAPIError, LLMTimeoutError, normalize_http_error
+from app.agents.llm.free import observe, reserve
+from app.agents.llm.resilience import circuits, retry_after
+from app.agents.llm.base import LLMAPIError, LLMModelUnavailableError, LLMTimeoutError, normalize_http_error
+
+
+pool_call = ContextVar("pool_call", default=False)
+pool_slots = ContextVar("pool_slots", default=1)
+pool_deadline = ContextVar("pool_deadline", default=None)
+
+
+async def _bounded_post(url, headers, payload, timeout, deadline):
+    """Cancel the entire exchange even when the server keeps sending partial data."""
+    async def exchange():
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=min(10.0, timeout))) as client:
+            return await client.post(url, headers=headers, json=payload)
+
+    try:
+        return await asyncio.wait_for(exchange(), timeout=min(timeout, deadline - time.monotonic()))
+    except asyncio.TimeoutError:
+        raise httpx.ReadTimeout("Model request deadline reached") from None
 
 
 def post_json(
@@ -25,16 +46,35 @@ def post_json(
     client: httpx.Client | None = None,
 ) -> dict:
     """POST JSON and return the decoded body. Raises normalized LLMError on failure."""
+    if pool_call.get():
+        max_retries = 0  # the pool retries on a different model
+    ticket = circuits.enter(provider, model, url, headers)
+    failure = None
     own_client = client is None
-    client = client or httpx.Client(timeout=timeout)
     try:
+        deadline = pool_deadline.get()
+        if client is None and deadline is None:
+            client = httpx.Client(timeout=timeout)
         attempt = 0
         while True:
             try:
-                resp = client.post(url, headers=headers, json=payload)
+                deadline = pool_deadline.get()
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining < 1:
+                        raise LLMTimeoutError("Free model request budget exhausted", provider=provider,
+                                              model=model, details={"attempts": 0, "budget_exhausted": True})
+                    # Leave time for both backups within the shared deadline.
+                    timeout = min(timeout, remaining / pool_slots.get())
+                reserve(provider, model, url, headers, payload)
+                limits = httpx.Timeout(timeout, connect=min(10.0, timeout)) if pool_call.get() else timeout
+                if client is None:
+                    resp = asyncio.run(_bounded_post(url, headers, payload, timeout, deadline))
+                else:
+                    resp = client.post(url, headers=headers, json=payload, timeout=limits)
             except httpx.TimeoutException as exc:
                 err: Exception = LLMTimeoutError(
-                    f"{provider}: request timed out after {timeout}s",
+                    f"{provider}: {type(exc).__name__} (request timeout {timeout:g}s)",
                     provider=provider, model=model, details={"error": type(exc).__name__},
                 )
             except httpx.HTTPError as exc:
@@ -43,6 +83,7 @@ def post_json(
                     provider=provider, model=model, details={"error": str(exc)[:200]},
                 )
             else:
+                reset = observe(provider, resp.headers)
                 if resp.status_code < 400:
                     try:
                         return resp.json()
@@ -53,14 +94,27 @@ def post_json(
                         )
                 else:
                     err = normalize_http_error(resp.status_code, resp.text, provider=provider, model=model)
-            retryable = getattr(err, "retryable", False) is True
-            if not retryable or attempt >= max_retries:
+                    err.details["retry_after"] = max(reset, retry_after(resp.headers.get("Retry-After")))
+                    if pool_call.get() and resp.status_code in (429, 503):
+                        from app.agents.llm.free import pause_model
+                        delay = max(err.details["retry_after"], 60 if resp.status_code == 429 else 30)
+                        if provider == "sandbase" and resp.status_code == 429:
+                            from app.agents.llm.free import window
+                            window(provider, block=time.time() + delay)
+                        else:
+                            pause_model(provider, model, delay)
+                        err.details["retry_after"] = delay
+            pause = err.details.get("retry_after", 0)
+            if isinstance(err, LLMModelUnavailableError) or not err.retryable or attempt >= max_retries or pause > 5:
+                err.details["attempts"] = attempt + 1
+                failure = err
                 raise err
             delay = min(2**attempt + random.uniform(0, 0.5), 30.0)
-            time.sleep(delay)
+            time.sleep(max(delay, pause))
             attempt += 1
     finally:
-        if own_client:
+        circuits.finish(ticket, failure)
+        if own_client and client is not None:
             client.close()
 
 
@@ -93,7 +147,7 @@ def chat_completion(
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
-    if provider == "openrouter":
+    if provider == "openrouter" and model.startswith("nvidia/"):
         body["include_reasoning"] = False
         body["reasoning"] = {"max_tokens": 0}
     if use_json_mode:
@@ -110,6 +164,7 @@ def chat_completion(
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
         usage = data.get("usage", {}) or {}
         usage_info = {
+            "finish_reason": data["choices"][0].get("finish_reason"),
             "prompt_tokens": usage.get("prompt_tokens", 0),
             "completion_tokens": usage.get("completion_tokens", 0),
             "tokens": usage.get("total_tokens", 0),

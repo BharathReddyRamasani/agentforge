@@ -1,25 +1,28 @@
 """Workflow observability + artifact APIs: status, agents, logs, memory (RAG), testing,
 debugging, review, security, documentation, deployment, artifacts, downloads, preview, SSE."""
 
+import asyncio
 import json
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import audit, get_current_user, get_current_user_flexible, get_owned_project
 from app.core.database import SessionLocal, get_db
 from app.models.artifacts import Artifact
 from app.models.events import ProjectEvent
-from app.models.execution import AgentTask, DebugRecord, TestRun
+from app.models.execution import AgentTask, DebugRecord, EngineeringExecution, TestRun
 from app.models.notification import Notification
-from app.models.project import Project, WorkflowState
+from app.models.project import Project, WorkflowState, WorkflowJob
+from app.orchestrator.recovery import wait_info
 from app.models.quality import ReviewRecord, SecurityRecord
 from app.models.user import User
+from app.orchestrator.harness import digest, latest_job, preference
 from app.orchestrator.state import STAGE_DEFS, get_or_create_workflow
 from app.rag.pipeline import rag_pipeline
 from app.schemas.common import MessageResponse
@@ -28,6 +31,7 @@ from app.schemas.workflow import (
     ArtifactPublic,
     DebugPublic,
     DownloadPackage,
+    EngineeringExecutionPublic,
     MemoryBlock,
     NotificationPublic,
     ProjectEventPublic,
@@ -49,7 +53,8 @@ def _stages(wf: WorkflowState | None, project: Project) -> list[StageStatus]:
     for key, label, mapped in STAGE_DEFS:
         if key in states:
             status = states[key]
-        elif current in mapped:
+        elif current in mapped and wf and wf.job_id:
+            # PLANNING and PROTOTYPE_BUILDING are also idle handoff states.
             status = "running"
         elif current in ("COMPLETED",):
             status = "completed"
@@ -65,12 +70,51 @@ def get_workflow(project_id: int, user: User = Depends(get_current_user), db: Se
     wf = get_or_create_workflow(db, project)
     last_task = db.query(AgentTask).filter(AgentTask.project_id == project.id).order_by(desc(AgentTask.id)).first()
     current_agent = last_task.agent if last_task and last_task.status == "running" else None
+    job = latest_job(db, project.id) if project.approved_prototype_version else None
     return WorkflowStatus(
+        provider_wait=wait_info(db.get(WorkflowJob, wf.job_id)) if wf.job_id else None,
+        execution_mode=preference(job), harness=job.params.get("harness") if job else None,
         status=project.status.value, stage=project.current_stage or "", progress=project.progress,
         current_agent=current_agent, stages=_stages(wf, project), last_error=wf.last_error,
         cancel_requested=wf.cancel_requested, active_job=wf.job_id,
         started_at=wf.started_at, finished_at=wf.finished_at,
     )
+
+
+@router.get("/{project_id}/evidence")
+def project_evidence(project_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Project history and latest release metrics without prompts, source, tokens or raw logs."""
+    from app.models.execution import AgentExecution
+    from app.models.validation import PrototypeValidation
+
+    project = get_owned_project(project_id, user, db)
+    workflow = get_workflow(project_id, user, db)
+    calls = []
+    rows = (db.query(AgentExecution.agent, AgentExecution.input_payload, AgentExecution.duration_ms,
+                     AgentExecution.status, AgentExecution.created_at, AgentTask.attempts)
+            .outerjoin(AgentTask, AgentTask.id == AgentExecution.task_id)
+            .filter(AgentExecution.project_id == project_id).order_by(AgentExecution.id))
+    for agent, meta, duration, status, created, attempts in rows:
+        meta = meta or {}
+        calls.append(dict(agent=agent, status=status, attempts=attempts, duration_ms=duration,
+                          recorded_at=created, provider=meta.get("provider"), model=meta.get("model"),
+                          fallback_from=meta.get("fallback_from"), fallback_reason=meta.get("fallback_reason"),
+                          error_code=meta.get("error_code")))
+    tests = db.query(TestRun).filter_by(project_id=project_id).order_by(TestRun.id).all()
+    review = db.query(ReviewRecord).filter_by(project_id=project_id).order_by(desc(ReviewRecord.id)).first()
+    security = db.query(SecurityRecord).filter_by(project_id=project_id).order_by(desc(SecurityRecord.id)).first()
+    checks = db.query(PrototypeValidation).filter_by(project_id=project_id).order_by(PrototypeValidation.id).all()
+    return {
+        "schema_version": 1, "project_id": project.id, "exported_at": datetime.now(timezone.utc),
+        "status": workflow.status, "approved_prototype": project.approved_prototype_version,
+        "execution_mode": workflow.execution_mode, "latest_engineering": workflow.harness,
+        "stages": workflow.stages, "agent_history": calls,
+        "prototype_checks": [{"version": row.prototype_version, "verdict": row.verdict} for row in checks],
+        "test_runs": [dict(run_id=t.run_id, iteration=t.iteration, status=t.status, passed=t.passed,
+                           failed=t.failed, total=t.total, created_at=t.created_at) for t in tests],
+        "latest_review": review.verdict if review else None,
+        "latest_security": dict(verdict=security.verdict, critical=security.critical_issues) if security else None,
+    }
 
 
 @router.get("/{project_id}/agents", response_model=list[AgentStatusPublic])
@@ -80,21 +124,29 @@ def get_agents(project_id: int, user: User = Depends(get_current_user), db: Sess
     return [AgentStatusPublic(agent=r.agent, stage=r.stage, status=r.status, attempts=r.attempts, error=r.error, started_at=r.started_at, finished_at=r.finished_at) for r in rows]
 
 
+@router.get("/{project_id}/executions", response_model=list[EngineeringExecutionPublic])
+def get_executions(project_id: int, limit: int = Query(50, ge=1, le=200),
+                   user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    project = get_owned_project(project_id, user, db)
+    return (db.query(EngineeringExecution).filter_by(project_id=project.id)
+            .order_by(desc(EngineeringExecution.started_at)).limit(limit).all())
+
+
 @router.get("/{project_id}/logs", response_model=list[ProjectEventPublic])
 def get_logs(project_id: int, limit: int = Query(200, ge=1, le=2000), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     project = get_owned_project(project_id, user, db)
-    rows = db.query(ProjectEvent).filter(ProjectEvent.project_id == project.id).order_by(ProjectEvent.id).limit(limit).all()
-    return [ProjectEventPublic(id=r.id, stage=r.stage, agent=r.agent, event=r.event, message=r.message, status=r.status, progress=r.progress, created_at=r.created_at) for r in rows]
+    rows = db.query(ProjectEvent).filter(ProjectEvent.project_id == project.id).order_by(desc(ProjectEvent.id)).limit(limit).all()
+    return [ProjectEventPublic(id=r.id, stage=r.stage, agent=r.agent, event=r.event, message=r.message, status=r.status, progress=r.progress, created_at=r.created_at) for r in reversed(rows)]
 
 
 @router.get("/{project_id}/memory", response_model=list[MemoryBlock])
 def get_memory(
     project_id: int, q: str = Query("", max_length=2000), types: str = Query(""),
-    top_k: int = Query(8, ge=1, le=50), user: User = Depends(get_current_user), db: Session = Depends(get_db),
+    version: int | None = Query(None, ge=1), top_k: int = Query(8, ge=1, le=50), user: User = Depends(get_current_user), db: Session = Depends(get_db),
 ):
     project = get_owned_project(project_id, user, db)
     artifact_types = [t.strip() for t in types.split(",") if t.strip()] or None
-    blocks = rag_pipeline.retrieve(project.id, q or project.name, artifact_types=artifact_types, top_k=top_k)
+    blocks = rag_pipeline.retrieve(project.id, q or project.name, artifact_types=artifact_types, top_k=top_k, version=version)
     return [MemoryBlock(artifact_type=b.artifact_type, source=b.source, version=b.version, score=round(b.score, 3), text=b.text) for b in blocks]
 
 
@@ -191,12 +243,25 @@ PACKAGE_KINDS = ("prototype", "application", "docs", "deployment", "full")
 @router.get("/{project_id}/downloads", response_model=list[DownloadPackage])
 def list_downloads(project_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     project = get_owned_project(project_id, user, db)
+    if project.status.value != "COMPLETED":
+        return []
+    return available_packages(project.id)
+
+
+def available_packages(project_id: int) -> list[DownloadPackage]:
+    from app.core.config import settings
+    directory = Path(settings.workspace_dir) / str(project_id) / "artifacts"
     items = []
     for kind in PACKAGE_KINDS:
         filename = packaging.PACKAGE_NAMES[kind]
-        path = workspace.artifacts_dir(project.id) / filename
-        size = path.stat().st_size if path.exists() else 0
-        items.append(DownloadPackage(kind=kind, filename=filename, size=size, url=f"/api/projects/{project.id}/download?type={kind}"))
+        path = directory / filename
+        try:
+            size = path.stat().st_size if path.is_file() else 0
+        except FileNotFoundError:
+            continue
+        if not size:
+            continue
+        items.append(DownloadPackage(kind=kind, filename=filename, size=size, url=f"/api/projects/{project_id}/download?type={kind}"))
     return items
 
 
@@ -206,10 +271,16 @@ def download_package(project_id: int, type: str = Query("full"), request: Reques
     project = get_owned_project(project_id, user, db)
     if type not in PACKAGE_KINDS:
         raise HTTPException(status_code=400, detail=f"Unknown package type '{type}'. Use one of: {', '.join(PACKAGE_KINDS)}")
-    try:
-        path = packaging.build_zip(project.id, type)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Packaging failed: {exc}")
+    if project.status.value != "COMPLETED":
+        raise HTTPException(status_code=409, detail="Packages become available after engineering completes")
+    path = workspace.artifacts_dir(project.id) / packaging.PACKAGE_NAMES[type]
+    if not path.is_file() or path.stat().st_size == 0:
+        raise HTTPException(status_code=409, detail="The package has not been published yet")
+    job = latest_job(db, project.id)
+    if job and "harness" in job.params:
+        expected = job.params["harness"].get("packages", {}).get(type)
+        if not expected or path.is_symlink() or digest(path) != expected:
+            raise HTTPException(status_code=409, detail="Package integrity check failed")
     audit(db, user.id, project.id, "package_downloaded", f"type={type}")
     return FileResponse(str(path), filename=packaging.PACKAGE_NAMES[type], media_type="application/zip")
 
@@ -236,17 +307,23 @@ def preview_prototype(project_id: int, version: int | None = Query(None), reques
     if not path.exists():
         raise HTTPException(status_code=404, detail="Prototype file is missing")
     html = path.read_text(encoding="utf-8")
+    if proto.spec and proto.spec.get("html_sha256"):
+        from app.services.codegen.working_prototype import html_digest
+
+        if html_digest(html) != proto.spec["html_sha256"]:
+            raise HTTPException(status_code=409, detail="The preview file differs from the recorded prototype")
     response = HTMLResponse(content=html)
     from app.core.config import settings
 
     origins = " ".join(settings.cors_origin_list) or "'self'"
     response.headers["Content-Security-Policy"] = f"frame-ancestors 'self' {origins}"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    token = request.query_params.get("token")
-    if token:
-        from app.api.deps import PREVIEW_COOKIE
+    if isinstance(proto.spec, dict) and "source" in proto.spec:
+        from app.services.codegen.working_prototype import preview_policy
 
-        response.set_cookie(PREVIEW_COOKIE, token, httponly=True, samesite="lax", max_age=3600, path="/")
+        response.headers["Content-Security-Policy"] = preview_policy(origins)
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -263,13 +340,7 @@ def preview_application(
     request: Request = None,
     db: Session = Depends(get_db),
 ):
-    """Serve the built full-scale React application (Vite dist) with SPA fallback.
-
-    Path-based routing (…/preview/ and …/preview/assets/…) so the app's RELATIVE
-    asset URLs resolve correctly. Legacy ?path= is still honored.
-    This is the runnable production frontend generated by the Frontend Agent and
-    compiled during engineering — shown live in the results page.
-    """
+    """Serve the trusted session host and isolate generated assets from the API origin."""
     from fastapi.responses import HTMLResponse as _HTMLResponse
     from fastapi.responses import Response
 
@@ -298,30 +369,58 @@ def preview_application(
         if dist.resolve() not in resolved.parents or not resolved.is_file():
             raise HTTPException(status_code=404, detail="Not found")
         target = resolved
-    media_type = "text/html"
-    if target.suffix == ".js":
-        media_type = "application/javascript"
-    elif target.suffix == ".css":
-        media_type = "text/css"
-    elif target.suffix == ".json":
-        media_type = "application/json"
-    elif target.suffix in (".png", ".jpg", ".jpeg", ".svg", ".ico", ".woff2"):
-        media_type = None
-    content = target.read_bytes()
     from app.core.config import settings
+    from app.services.application_preview import preview_page
+    from app.api.deps import PREVIEW_COOKIE
 
-    origins = " ".join(settings.cors_origin_list) or "'self'"
-    headers = {
-        "Content-Security-Policy": f"frame-ancestors 'self' {origins}",
-        "X-Content-Type-Options": "nosniff",
-    }
-    response = Response(content=content, media_type=media_type, headers=headers)
-    token = request.query_params.get("token")
-    if token:
-        from app.api.deps import PREVIEW_COOKIE
+    origins = " ".join(settings.cors_origin_list)
+    headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+               "X-Content-Type-Options": "nosniff"}
+    if target == index:
+        try:
+            page = preview_page(dist)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, "Preview unavailable. Rebuild or download the application.") from exc
+        headers["Content-Security-Policy"] = (
+            f"frame-ancestors 'self' {origins}; default-src 'none'; frame-src 'self' about:; "
+            "script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; "
+            "connect-src 'self'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'"
+        )
+        response = HTMLResponse(page, headers=headers)
+        token = request.query_params.get("token")
+        if token:
+            response.set_cookie(PREVIEW_COOKIE, token, httponly=True, samesite="lax",
+                                secure=request.url.scheme == "https", max_age=3600,
+                                path=f"/api/projects/{project.id}/application/")
+        return response
+    headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return Response(content=target.read_bytes(), media_type="application/octet-stream", headers=headers)
 
-        response.set_cookie(PREVIEW_COOKIE, token, httponly=True, samesite="lax", max_age=3600, path="/")
-    return response
+
+@router.websocket("/{project_id}/application/session")
+async def application_session(socket: WebSocket, project_id: int):
+    from app.api.deps import PREVIEW_COOKIE, _user_from_token
+    from app.services.application_preview import session
+
+    scheme = "https" if socket.url.scheme == "wss" else "http"
+    if socket.headers.get("origin") != f"{scheme}://{socket.url.netloc}":
+        await socket.close(code=1008)
+        return
+
+    def authorize():
+        with SessionLocal() as db:
+            user = _user_from_token(socket.cookies.get(PREVIEW_COOKIE), db)
+            project = get_owned_project(project_id, user, db)
+            if project.status.value != "COMPLETED":
+                raise HTTPException(409, "Engineering is incomplete")
+            return user.id
+
+    try:
+        owner = await run_in_threadpool(authorize)
+    except HTTPException:
+        await socket.close(code=1008)
+        return
+    await session(socket, workspace.application_dir(project_id), owner)
 
 
 def _sse_payload(e: ProjectEvent) -> dict:
@@ -340,39 +439,52 @@ def _sse_payload(e: ProjectEvent) -> dict:
 
 
 @router.get("/{project_id}/events/stream")
-def stream_events(project_id: int, request: Request, db: Session = Depends(get_db)):
+def stream_events(project_id: int, request: Request, after: int = Query(0, ge=0), db: Session = Depends(get_db)):
     user = get_current_user_flexible(request, db)
     get_owned_project(project_id, user, db)
 
-    def event_generator():
-        local_db = SessionLocal()
-        last_id = 0
+    try:
+        cursor = max(after, int(request.headers.get("last-event-id", "0")))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid event cursor")
+
+    owner_id = user.id
+    db.close()  # FastAPI can retain generator dependencies until the stream ends.
+
+    async def event_generator():
+        last_id = cursor
         idle_cycles = 0
-        try:
-            yield f"data: {json.dumps({'event_type': 'connected', 'event': 'connected', 'project_id': project_id, 'message': 'stream connected', 'status': 'ok', 'progress': 0, 'timestamp': datetime.now(timezone.utc).isoformat(), 'payload': {}})}\n\n"
-            while True:
-                rows = (
-                    local_db.query(ProjectEvent)
-                    .filter(ProjectEvent.project_id == project_id, ProjectEvent.id > last_id)
-                    .order_by(ProjectEvent.id)
-                    .limit(100)
-                    .all()
-                )
-                if rows:
-                    idle_cycles = 0
-                    for row in rows:
-                        last_id = max(last_id, row.id)
-                        yield f"data: {json.dumps(_sse_payload(row), default=str)}\n\n"
-                else:
-                    idle_cycles += 1
-                    if idle_cycles % 15 == 0:
-                        yield ": ping\n\n"
-                project = local_db.get(Project, project_id)
-                if project is not None and project.status.value in ("COMPLETED", "FAILED", "CANCELLED") and not rows:
-                    if idle_cycles > 20:
-                        break
-                time.sleep(1.0)
-        finally:
-            local_db.close()
+        hello = {"event_type": "connected", "event": "connected", "project_id": project_id,
+                 "message": "stream connected", "status": "ok", "progress": 0,
+                 "timestamp": datetime.now(timezone.utc).isoformat(), "payload": {}}
+        yield f"data: {json.dumps(hello)}\n\n"
+        while True:
+            status, rows = await run_in_threadpool(_event_batch, project_id, owner_id, last_id)
+            if status is None:
+                return
+            if rows:
+                idle_cycles = 0
+                for last_id, payload in rows:
+                    yield f"id: {last_id}\ndata: {payload}\n\n"
+                if len(rows) == 100:
+                    continue  # Drain a replay backlog without sleeping between batches.
+            else:
+                idle_cycles += 1
+                if idle_cycles % 15 == 0:
+                    yield ": ping\n\n"
+                if status in ("COMPLETED", "FAILED", "CANCELLED") and idle_cycles > 20:
+                    return
+            await asyncio.sleep(1)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+def _event_batch(project_id: int, owner_id: int, after: int):
+    """Release the connection before awaiting clients or the next polling interval."""
+    with SessionLocal() as db:
+        status = db.query(Project.status).filter_by(id=project_id, owner_id=owner_id).scalar()
+        if status is None:
+            return None, []
+        rows = (db.query(ProjectEvent).filter(ProjectEvent.project_id == project_id, ProjectEvent.id > after)
+                .order_by(ProjectEvent.id).limit(100).all())
+    return status.value, [(row.id, json.dumps(_sse_payload(row), default=str)) for row in rows]

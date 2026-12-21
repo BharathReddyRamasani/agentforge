@@ -11,7 +11,18 @@ class StageStatus(BaseModel):
     status: str
 
 
+class ProviderWait(BaseModel):
+    until: float
+    attempt: int
+    limit: int
+    provider: str
+    reason: str
+
+
 class WorkflowStatus(BaseModel):
+    provider_wait: ProviderWait | None = None
+    execution_mode: str = "auto"
+    harness: dict | None = None
     status: str
     stage: str
     progress: int
@@ -32,6 +43,26 @@ class AgentStatusPublic(BaseModel):
     error: str | None
     started_at: datetime | None
     finished_at: datetime | None
+
+
+class EngineeringExecutionPublic(BaseModel):
+    id: str
+    project_id: int
+    agent: str
+    task_id: int
+    assignment: str
+    workspace_id: str
+    session_id: str | None
+    provider: str
+    model: str
+    status: str
+    started_at: datetime
+    finished_at: datetime | None
+    retries: int
+    calls: int
+    tools: list[dict[str, str]]
+    artifacts: dict[str, str]
+    error: str | None
 
 
 class ProjectEventPublic(BaseModel):

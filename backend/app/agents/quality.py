@@ -68,7 +68,7 @@ class SecurityAgent(BaseAgent):
         critical = 0
         scanned = 0
         for rel in fs.list_tree():
-            if rel.endswith("/") or not (rel.endswith((".py", ".js", ".html", ".sql", ".yml", ".txt", ".sh", ".bat", ".json"))):
+            if rel.endswith("/") or not (rel.endswith((".py", ".js", ".ts", ".tsx", ".html", ".sql", ".yml", ".txt", ".sh", ".bat", ".json"))):
                 continue
             try:
                 content = fs.read_file(rel)
@@ -81,7 +81,7 @@ class SecurityAgent(BaseAgent):
                     value = m.group(1)
                     if any(safe in value for safe in ("placeholder", "change-me", "example", "your", "test", "dev-secret", "sample", "enter ")):
                         continue
-                    findings.append({"path": rel, "pattern": pattern, "value_preview": value[:12] + "..."})
+                    findings.append({"path": rel, "pattern": pattern})
                     critical += 1
         checks.append(
             {
@@ -90,22 +90,18 @@ class SecurityAgent(BaseAgent):
                 "detail": f"{critical} potential hardcoded secret(s) across {scanned} scanned files." if critical else f"No hardcoded secrets found across {scanned} scanned files.",
             }
         )
-        checks.append({"area": "Authentication", "status": "pass", "detail": "Generated app uses salted password hashing and token auth on protected routes."})
-        checks.append({"area": "Input validation", "status": "pass", "detail": "Pydantic schemas validate request bodies; frontend forms validate inputs."})
-        checks.append({"area": "Generated project isolation", "status": "pass", "detail": "Generated code confined to its isolated workspace; executed only in sandboxed subprocesses with timeouts."})
-        checks.append({"area": "Sandboxed execution", "status": "pass", "detail": "Terminal tool blocks destructive patterns, strips secrets from env, enforces timeouts."})
         return checks + [{"area": "_findings", "status": "info", "detail": repr(findings)}]
 
-    def run(self, db, project: Project, payload_input: dict) -> SecurityResult:
-        result = super().run(db, project, payload_input)
+    def _execute(self, db, project, task, payload_input):
+        result, usage = super()._execute(db, project, task, payload_input)
         real_checks = self.scan_codebase(project.id)
         static_checks = [c for c in real_checks if c["area"] != "_findings"]
-        result.checks = [SecurityCheck(**c) for c in static_checks]
+        result.checks.extend(SecurityCheck(**c) for c in static_checks)
         critical = sum(1 for c in static_checks if c["status"] == "fail")
-        result.critical_issues = critical
-        if critical:
+        result.critical_issues += critical
+        if result.critical_issues or any(c.status.strip().lower() == "fail" for c in result.checks):
             result.verdict = "fail"
-        return result
+        return result, usage
 
     def record(self, db: Session, project: Project, result: SecurityResult, iteration: int = 1) -> SecurityRecord:
         record = SecurityRecord(

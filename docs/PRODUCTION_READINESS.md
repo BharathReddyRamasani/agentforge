@@ -1,7 +1,6 @@
 # AgentForge — Production Readiness
 
-Checked against the implementation (code + 48 tests + live E2E). All items verified,
-not claimed.
+Historical checklist. Revalidate each item against the release candidate. See [conference verification and release gates](CONFERENCE.md).
 
 ## SECURITY
 - [x] no hardcoded secrets (env-only; `.env` git-ignored; tests assert no plaintext passwords)

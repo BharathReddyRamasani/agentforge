@@ -26,12 +26,14 @@ def get_redis():
         import redis as redis_lib
 
         client = redis_lib.Redis.from_url(
-            settings.redis_url, decode_responses=True, socket_connect_timeout=3, socket_timeout=5
+            settings.redis_url, decode_responses=True, password=settings.redis_password or None, socket_connect_timeout=3, socket_timeout=5
         )
         client.ping()
         _redis_client = client
         logger.info("Connected to Redis", extra={"event": "redis_connected"})
     except Exception as exc:
+        if settings.worker_mode == "external" or settings.app_env == "production":
+            raise RuntimeError("Shared Redis service unavailable") from exc
         import fakeredis
 
         logger.warning(
@@ -49,9 +51,9 @@ class JobQueue:
     def enqueue(self, job: dict) -> dict:
         if settings.worker_mode == "sync":
             # Tests: execute inline in the requesting process for determinism
-            from app.orchestrator.engine import WorkflowRunner
+            from app.workers.jobs import dispatch
 
-            WorkflowRunner().run_job(job)
+            dispatch(job["lease"])
             return {"mode": "sync", "job": job}
         self.client.rpush(QUEUE_KEY, json.dumps(job, default=str))
         return {"mode": settings.worker_mode, "job": job}

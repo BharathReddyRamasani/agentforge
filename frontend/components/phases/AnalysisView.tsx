@@ -20,31 +20,53 @@ function List({ items }: { items: string[] }) {
   );
 }
 
-export function AnalysisView({ projectId }: { projectId: number }) {
+export function AnalysisView({ projectId, onProceed }: { projectId: number; onProceed?: () => void }) {
   const workflow = useProject((s) => s.workflow);
   const refreshWorkflow = useProject((s) => s.refreshWorkflow);
   const [analysis, setAnalysis] = useState<AnalysisObj | null>(null);
   const [tab, setTab] = useState("Overview");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  const ready = workflow?.stages.some(stage => stage.key === "analyze" && stage.status === "completed");
 
   const load = useCallback(async () => {
+    if (!ready) {
+      setAnalysis(null);
+      setLoadError("");
+      setLoading(false);
+      return;
+    }
     const token = getToken();
-    if (!token) return;
+    if (!token) {
+      setLoadError("Your session is unavailable. Sign in again to load requirement analysis.");
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError("");
     try {
       const res = await api.getAnalysis(token, projectId);
       setAnalysis(res.analysis);
-    } catch {
+    } catch (e) {
       setAnalysis(null);
+      if (e instanceof ApiError && e.status === 404) setLoadError("");
+      else setLoadError(e instanceof Error ? e.message : "Could not load requirement analysis.");
+    } finally {
+      setLoading(false);
     }
-  }, [projectId]);
+  }, [projectId, ready]);
 
   useEffect(() => {
     void load();
   }, [load, workflow?.status]);
 
-  const analyzing = workflow?.status === "ANALYZING";
+  const analyzing = workflow?.status === "ANALYZING" && Boolean(workflow.active_job);
   const fresh = !analysis && workflow?.status === "CREATED";
+  const canStartAnalysis = workflow?.status === "CREATED" && !workflow.active_job;
+  const canStartPlanning = ["PLANNING", "ANALYZING", "FAILED", "CANCELLED"].includes(workflow?.status ?? "") && !workflow?.active_job;
 
   const start = async () => {
     const token = getToken();
@@ -68,6 +90,7 @@ export function AnalysisView({ projectId }: { projectId: number }) {
     setError("");
     try {
       await api.startPlanning(token, projectId);
+      onProceed?.();
       await refreshWorkflow(token, projectId);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Failed to start planning");
@@ -79,8 +102,8 @@ export function AnalysisView({ projectId }: { projectId: number }) {
   return (
     <div>
       <h2 className="text-lg font-bold text-slate-900">Requirement Analysis</h2>
-      <p className="mb-4 text-sm text-slate-500">AI has analyzed your requirements and extracted key information.</p>
-      {analyzing && !analysis ? (
+      <p className="mb-4 text-sm text-slate-500">Backend-returned requirement analysis and extracted findings.</p>
+      {loading ? <div role="status" className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-8"><Spinner /><p className="text-sm text-slate-600">Loading saved requirement analysis…</p></div> : loadError ? <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800"><p>{loadError}</p><button type="button" onClick={() => void load()} className="mt-3 min-h-10 rounded-lg border border-rose-300 bg-white px-3 font-semibold text-rose-800">Retry loading analysis</button></div> : analyzing && !analysis ? (
         <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-8">
           <Spinner /> <p className="text-sm text-slate-600">AI agents are analyzing your requirements…</p>
         </div>
@@ -89,8 +112,8 @@ export function AnalysisView({ projectId }: { projectId: number }) {
           <p className="font-semibold text-slate-800">Requirement captured — analysis has not started yet.</p>
           <p className="mt-1 text-sm text-slate-500">Kick off the Requirement Analysis Agent when ready.</p>
           {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
-          <button onClick={() => void start()} disabled={busy} className="mt-4 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60">
-            {busy && <Spinner className="text-white" />} Start Requirement Analysis
+          <button type="button" onClick={() => void start()} disabled={busy || !canStartAnalysis} className="mt-4 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60">
+            {busy && <Spinner className="text-white" />} {canStartAnalysis ? "Start Requirement Analysis" : "Analysis job already active"}
           </button>
         </div>
       ) : !analysis ? (
@@ -101,7 +124,7 @@ export function AnalysisView({ projectId }: { projectId: number }) {
           <div className="mt-4 grid gap-4">
             {tab === "Overview" && (
               <>
-                <SectionCard title="Universal Project Classification">
+                <SectionCard title="Project classification">
                   <div className="flex flex-wrap items-center gap-2 mb-3">
                     <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 border border-indigo-200 px-3 py-1 text-xs font-semibold text-indigo-700">
                       <span className="h-1.5 w-1.5 rounded-full bg-indigo-600 animate-pulse" />
@@ -189,9 +212,7 @@ export function AnalysisView({ projectId }: { projectId: number }) {
           </div>
           <div className="mt-4 flex items-center justify-end gap-3">
             {error && <p className="text-sm text-red-600">{error}</p>}
-            <button onClick={() => void proceed()} disabled={busy} className="flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60">
-              {busy && <Spinner className="text-white" />} Proceed to Planning →
-            </button>
+            {canStartPlanning ? <button type="button" onClick={() => void proceed()} disabled={busy} className="flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60">{busy && <Spinner className="text-white" />} Proceed to Planning →</button> : <p role="status" className="text-xs text-slate-500">Planning cannot be started from the current backend state ({workflow?.status?.replace(/_/g, " ") ?? "not reported"}).</p>}
           </div>
         </div>
       )}

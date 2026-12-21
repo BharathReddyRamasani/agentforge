@@ -8,7 +8,7 @@ import { useProject } from "@/store/project";
 import { EmptyState, SectionCard, Spinner, Tabs } from "@/components/common";
 import type { PlanObj } from "@/types";
 
-export function PlanView({ projectId }: { projectId: number }) {
+export function PlanView({ projectId, onGenerate }: { projectId: number; onGenerate?: () => void }) {
   const workflow = useProject((s) => s.workflow);
   const refreshWorkflow = useProject((s) => s.refreshWorkflow);
   const [plan, setPlan] = useState<PlanObj | null>(null);
@@ -16,24 +16,45 @@ export function PlanView({ projectId }: { projectId: number }) {
   const [tab, setTab] = useState("Prototype Plan");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  const ready = workflow?.stages.some(stage => stage.key === "plan" && stage.status === "completed");
 
   const load = useCallback(async () => {
+    if (!ready) {
+      setPlan(null);
+      setLoadError("");
+      setLoading(false);
+      return;
+    }
     const token = getToken();
-    if (!token) return;
+    if (!token) {
+      setLoadError("Your session is unavailable. Sign in again to load the development plan.");
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError("");
     try {
       const res = await api.getPlan(token, projectId);
       setPlan(res.plan);
       setVersion(res.version);
-    } catch {
+    } catch (e) {
       setPlan(null);
+      if (e instanceof ApiError && e.status === 404) setLoadError("");
+      else setLoadError(e instanceof Error ? e.message : "Could not load the development plan.");
+    } finally {
+      setLoading(false);
     }
-  }, [projectId]);
+  }, [projectId, ready]);
 
   useEffect(() => {
     void load();
   }, [load, workflow?.status]);
 
-  const planning = workflow?.status === "PLANNING" && !plan;
+  const planning = workflow?.status === "PLANNING" && Boolean(workflow.active_job) && !plan;
+  const canGeneratePrototype = ["PROTOTYPE_BUILDING", "PLANNING", "FAILED", "CANCELLED"].includes(workflow?.status ?? "") && !workflow?.active_job;
 
   const generate = async () => {
     const token = getToken();
@@ -42,6 +63,7 @@ export function PlanView({ projectId }: { projectId: number }) {
     setError("");
     try {
       await api.buildPrototype(token, projectId);
+      onGenerate?.();
       await refreshWorkflow(token, projectId);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Failed to start prototype build");
@@ -50,6 +72,8 @@ export function PlanView({ projectId }: { projectId: number }) {
     }
   };
 
+  if (loading) return <div role="status" className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-8"><Spinner /><p className="text-sm text-slate-600">Loading saved development plan…</p></div>;
+  if (loadError) return <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800"><p>{loadError}</p><button type="button" onClick={() => void load()} className="mt-3 min-h-10 rounded-lg border border-rose-300 bg-white px-3 font-semibold text-rose-800">Retry loading plan</button></div>;
   if (planning) {
     return (
       <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-8">
@@ -61,11 +85,13 @@ export function PlanView({ projectId }: { projectId: number }) {
 
   const scope = plan.prototype_scope;
   const full = plan.full_application_plan;
+  const mappings = plan.requirement_delivery ?? [];
+  const deferred = mappings.filter(item => item.deferred_reason?.trim());
 
   return (
     <div>
       <h2 className="text-lg font-bold text-slate-900">Development Plan {version > 0 && <span className="text-sm font-medium text-slate-400">v{version}</span>}</h2>
-      <p className="mb-4 text-sm text-slate-500">AI has created a detailed plan for your prototype and full application.</p>
+      <p className="mb-4 text-sm text-slate-500">{plan.summary || "Review the prototype scope and implementation phases."}</p>
       <Tabs tabs={["Prototype Plan", "Full Application Plan"]} active={tab} onChange={setTab} />
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         {tab === "Prototype Plan" && (
@@ -80,6 +106,7 @@ export function PlanView({ projectId }: { projectId: number }) {
                 ))}
               </ul>
             </SectionCard>
+            {Boolean(scope.acceptance_criteria?.length) && <SectionCard title="Acceptance criteria"><ul className="list-disc space-y-2 pl-5 text-sm text-slate-300">{scope.acceptance_criteria?.map((criterion, i) => <li key={i}>{criterion}</li>)}</ul></SectionCard>}
             <SectionCard title={`Prototype Screens (${scope.screens.length})`}>
               <ol className="space-y-2">
                 {scope.screens.map((s, i) => (
@@ -97,7 +124,10 @@ export function PlanView({ projectId }: { projectId: number }) {
             <SectionCard title="Engineering Phases">
               <ul className="space-y-2 text-sm text-slate-700">
                 {full.phases.map((p) => (
-                  <li key={p.name}><strong>{p.name}</strong> — {p.description}</li>
+                  <li key={p.name} className="border-l border-violet-300/40 pl-4 pb-3"><strong>{p.name}</strong><p>{p.description}</p>
+                    {Boolean(p.depends_on?.length) && <p className="mt-1 text-xs text-violet-200">Depends on {p.depends_on?.join(", ")}</p>}
+                    <ul className="mt-2 list-disc space-y-1 pl-4">{p.tasks.map((task,i)=><li key={i}>{task}</li>)}</ul>
+                    {Boolean(p.completion_criteria?.length) && <details className="mt-2"><summary>Completion criteria</summary><ul>{p.completion_criteria?.map((c,i)=><li key={i}>{c}</li>)}</ul></details>}</li>
                 ))}
               </ul>
             </SectionCard>
@@ -116,14 +146,33 @@ export function PlanView({ projectId }: { projectId: number }) {
           </>
         )}
       </div>
+      {mappings.length > 0 && (
+        <details className="mt-4 rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-700">
+          <summary className="cursor-pointer font-semibold text-slate-900">
+            Requirement coverage · {mappings.length} mapped · {deferred.length} with deferred checks
+          </summary>
+          <p className="mt-2 text-xs text-slate-600">These are planned checks. Executed test results appear after engineering.</p>
+          <ul className="mt-2 divide-y divide-slate-200">
+            {mappings.map(item => (
+              <li key={item.requirement_id} className="break-words py-3">
+                <strong>{item.requirement_id}</strong> · {item.engineering_phase}
+                <ul className="mt-1 list-disc pl-5">
+                  {item.prototype_criteria.map(index => (
+                    <li key={index}>{scope.acceptance_criteria?.[index - 1] ?? ("Criterion " + index)}</li>
+                  ))}
+                </ul>
+                {item.deferred_reason && <p className="mt-1 text-amber-800">Deferred · {item.deferred_reason}</p>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {plan.revision_notes && (
         <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700">Revision: {plan.revision_notes}</p>
       )}
       <div className="mt-4 flex items-center justify-end gap-3">
         {error && <p className="text-sm text-red-600">{error}</p>}
-        <button onClick={() => void generate()} disabled={busy} className="flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60">
-          {busy && <Spinner className="text-white" />} Generate Prototype →
-        </button>
+        {canGeneratePrototype ? <button type="button" onClick={() => void generate()} disabled={busy} className="flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60">{busy && <Spinner className="text-white" />} {workflow?.status === "FAILED" ? "Retry prototype build" : "Generate Prototype →"}</button> : <p role="status" className="text-xs text-slate-500">{workflow?.active_job ? (workflow.status === "PROTOTYPE_BUILDING" ? "Prototype build in progress. This view updates automatically." : "A workflow job is finishing. This view updates automatically.") : `Workflow stage: ${workflow?.status?.replace(/_/g, " ") ?? "loading"}.`}</p>}
       </div>
     </div>
   );

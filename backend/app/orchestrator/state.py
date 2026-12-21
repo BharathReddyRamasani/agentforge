@@ -14,6 +14,7 @@ class InvalidTransitionError(Exception):
 # Non-terminal resume targets for FAILED / CANCELLED projects
 _RESUME_TARGETS = {
     ProjectStatus.ANALYZING,
+    ProjectStatus.CHANGES_REQUESTED,
     ProjectStatus.PLANNING,
     ProjectStatus.PROTOTYPE_BUILDING,
     ProjectStatus.ENGINEERING,
@@ -112,9 +113,9 @@ STAGE_DEFS: list[tuple[str, str, set[str]]] = [
     ("plan", "Planning", {"PLANNING", "PLAN_REVISION"}),
     ("prototype", "Prototype", {"PROTOTYPE_BUILDING", "PROTOTYPE_REBUILDING", "AWAITING_REVIEW", "CHANGES_REQUESTED"}),
     ("architecture", "Architecture", {"ARCHITECTURE"}),
-    ("frontend", "Frontend", {"FRONTEND_DEVELOPMENT"}),
-    ("backend", "Backend", {"BACKEND_DEVELOPMENT"}),
     ("database", "Database", {"DATABASE_DEVELOPMENT"}),
+    ("backend", "Backend", {"BACKEND_DEVELOPMENT"}),
+    ("frontend", "Frontend", {"FRONTEND_DEVELOPMENT"}),
     ("integration", "Integration", {"INTEGRATION"}),
     ("testing", "Testing", {"TESTING", "DEBUGGING"}),
     ("review", "Review", {"REVIEW"}),

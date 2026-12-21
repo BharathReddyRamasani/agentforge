@@ -19,7 +19,7 @@ def _drive_to_review(client, headers, pid):
     assert client.post(f"/api/projects/{pid}/planning", headers=headers).status_code == 202
     assert client.post(f"/api/projects/{pid}/prototype/generate", headers=headers).status_code == 202
     w = client.get(f"/api/projects/{pid}/workflow", headers=headers).json()
-    assert w["status"] == "AWAITING_REVIEW", w
+    assert w["status"] == "AWAITING_REVIEW", w.get("last_error") or w
 
 
 def test_c_approve_rejected_while_building(client, user_headers, project):
@@ -172,7 +172,7 @@ def test_f_agent_failure_bounded_and_recorded():
             pass
         task = db.query(AgentTask).filter(AgentTask.project_id == p.id).one()
         assert task.status == "failed"
-        assert task.attempts and task.attempts > 1
+        assert task.attempts == BoomProvider.calls and task.attempts > 1
         assert task.error
         ex = db.query(AgentExecution).filter(AgentExecution.project_id == p.id).one()
         assert ex.status == "failed"

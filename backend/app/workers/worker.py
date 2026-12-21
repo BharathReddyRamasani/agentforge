@@ -5,7 +5,7 @@ import threading
 import time
 
 from app.core.logging import get_logger, setup_logging
-from app.orchestrator.engine import WorkflowRunner
+from app.workers.jobs import dispatch, pending_leases
 from app.workers.queue import JobQueue
 
 logger = get_logger("agentforge.worker")
@@ -13,7 +13,6 @@ logger = get_logger("agentforge.worker")
 
 def run_worker_loop(once: bool = False, stop_event: threading.Event | None = None) -> None:
     queue = JobQueue()
-    runner = WorkflowRunner()
     logger.info("Worker loop started", extra={"event": "worker_started"})
     while True:
         if stop_event is not None and stop_event.is_set():
@@ -25,15 +24,20 @@ def run_worker_loop(once: bool = False, stop_event: threading.Event | None = Non
             logger.error("queue error", extra={"event": "queue_error", "error": str(exc)[:300]})
             time.sleep(2.0)
             continue
-        if job is None:
-            if once:
-                break
-            time.sleep(0.5)
-            continue
         try:
-            runner.run_job(job)
+            leases = pending_leases()
+            if job and job.get("lease") and job["lease"] not in leases:
+                leases.append(job["lease"])
         except Exception:
-            logger.exception("job execution crashed", extra={"event": "job_crash"})
+            logger.exception("job discovery failed", extra={"event": "job_discovery_error"})
+            leases = []
+        for lease in leases:
+            if stop_event is not None and stop_event.is_set():
+                break
+            try:
+                dispatch(lease)
+            except Exception:
+                logger.exception("job execution crashed", extra={"event": "job_crash"})
         if once:
             break
 

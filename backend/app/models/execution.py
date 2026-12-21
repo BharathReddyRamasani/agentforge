@@ -2,11 +2,18 @@
 
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
 from app.models.user import utcnow
+
+
+class ProviderWindow(Base):
+    __tablename__ = "provider_windows"
+    provider: Mapped[str] = mapped_column(String(32), primary_key=True)
+    requests: Mapped[list] = mapped_column(JSON, nullable=False)
+    blocked_until: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
 
 
 class AgentTask(Base):
@@ -40,6 +47,31 @@ class AgentExecution(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     project = relationship("Project", back_populates="agent_executions")
+
+
+class EngineeringExecution(Base):
+    """One isolated source change. Its success is independent of project acceptance."""
+    __tablename__ = "engineering_executions"
+    __table_args__ = (UniqueConstraint("lease", "assignment"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    lease: Mapped[str] = mapped_column(ForeignKey("workflow_jobs.lease", ondelete="CASCADE"))
+    assignment: Mapped[str] = mapped_column(String(64))
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("agent_tasks.id", ondelete="CASCADE"))
+    agent: Mapped[str] = mapped_column(String(64))
+    workspace_id: Mapped[str] = mapped_column(String(64))
+    session_id: Mapped[str | None] = mapped_column(String(128))
+    provider: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(32), default="running")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retries: Mapped[int] = mapped_column(Integer, default=0)
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    tools: Mapped[list] = mapped_column(JSON, default=list)
+    artifacts: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(String(128))
 
 
 class TestRun(Base):

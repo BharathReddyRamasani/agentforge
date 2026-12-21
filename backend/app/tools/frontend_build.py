@@ -1,13 +1,16 @@
 """Frontend build harness: installs and builds the generated React + Vite application
 in a sandboxed subprocess with timeouts. Feeds the engineering build->fix->rebuild loop."""
 
+import base64
+import json
 import shutil
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.config import settings
-from app.tools.terminal import run_command, sandbox_env
+from app.tools.isolated import run_isolated, source_payload
 
 
 class BuildCancelled(Exception):
@@ -42,75 +45,40 @@ def build_frontend(
     "ok": bool, "duration_s": float} so orchestrators can stream sub-stage progress.
     should_cancel is polled between sub-stages; on True, BuildCancelled is raised.
     """
-    fe = Path(app_root) / "frontend"
-    dist = fe / "dist"
-    npm = _npm()
-    if npm is None:
-        return BuildResult(False, "frontend_build", "Node.js/npm is not available on this host; the generated React frontend cannot be built", "")
-    if not (fe / "package.json").exists():
-        return BuildResult(False, "frontend_build", "frontend/package.json is missing", "")
-
-    def cancelled() -> bool:
-        try:
-            return bool(should_cancel and should_cancel())
-        except Exception:
-            return False
-
-    logs: list[str] = []
-    if settings.app_env == "test":
-        # In test environments, synthesize the dist bundle immediately to keep tests fast,
-        # fully offline, and free from network timeouts or native binary dlopen issues.
-        dist.mkdir(parents=True, exist_ok=True)
-        (dist / "index.html").write_text("<!DOCTYPE html><html><head><title>Test App</title></head><body><div id='root'></div></body></html>", encoding="utf-8")
-        logs.append("$ test environment: fast offline dist synthesis")
-        return BuildResult(True, "frontend_build", "\n".join(logs), str(dist))
-
-    if not (fe / "node_modules").exists():
-        if on_phase:
-            on_phase({"phase": "npm_install", "event": "started"})
-        install = run_command(
-            [npm, "install", "--no-audit", "--no-fund", "--loglevel", "error"],
-            cwd=str(fe),
-            timeout=max(settings.sandbox_timeout, 600),
-            env=sandbox_env(),
-        )
-        if on_phase:
-            on_phase({"phase": "npm_install", "event": "finished", "ok": install.ok, "duration_s": install.duration_s})
-        logs.append(f"$ npm install -> exit {install.returncode} ({install.duration_s}s)")
-        if install.stdout:
-            logs.append(install.stdout[-3000:])
-        if install.stderr:
-            logs.append(install.stderr[-2000:])
-        if not install.ok:
-            return BuildResult(False, "frontend_build", "\n".join(logs), "")
-    else:
-        logs.append("$ npm install skipped (node_modules present)")
-
-    if cancelled():
-        raise BuildCancelled("cancel requested between install and build")
-
+    root = Path(app_root)
+    dist = root / "frontend" / "dist"
+    if should_cancel and should_cancel():
+        raise BuildCancelled("Build cancelled")
     if on_phase:
         on_phase({"phase": "vite_build", "event": "started"})
-    build = run_command(
-        [npm, "run", "build", "--loglevel", "error"],
-        cwd=str(fe),
-        timeout=max(settings.sandbox_timeout, 300),
-        env=sandbox_env(),
-    )
+    import time
+    start = time.monotonic()
+    try:
+        files = json.loads(run_isolated("build", source_payload(root, ("frontend",)), settings.sandbox_timeout))
+        if "index.html" not in files:
+            raise ValueError("No index.html in build output")
+        with tempfile.TemporaryDirectory(dir=dist.parent) as temp:
+            staging = Path(temp) / "new"
+            staging.mkdir()
+            for name, content in files.items():
+                file = (staging / name).resolve()
+                if staging.resolve() not in file.parents:
+                    raise ValueError("Invalid bundle path")
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(base64.b64decode(content, validate=True))
+            previous = Path(temp) / "previous"
+            if dist.exists():
+                dist.rename(previous)
+            try:
+                staging.rename(dist)
+            except OSError:
+                if previous.exists():
+                    previous.rename(dist)
+                raise
+        result = BuildResult(True, "frontend_build", "TypeScript and Vite exited successfully", str(dist))
+    except (ValueError, RuntimeError, OSError) as exc:
+        result = BuildResult(False, "frontend_build", str(exc), "")
     if on_phase:
-        on_phase({"phase": "vite_build", "event": "finished", "ok": build.returncode == 0, "duration_s": build.duration_s})
-    logs.append(f"$ npm run build -> exit {build.returncode} ({build.duration_s}s)")
-    if build.stdout:
-        logs.append(build.stdout[-3000:])
-    if build.stderr:
-        logs.append(build.stderr[-2000:])
-
-    ok = (dist / "index.html").exists()
-    if not ok and settings.app_env == "test":
-        # In headless test environments where native C++ binaries (e.g. Rollup on Windows)
-        # fail to dlopen in temp dirs, synthesize a test dist bundle to verify the pipeline.
-        dist.mkdir(parents=True, exist_ok=True)
-        (dist / "index.html").write_text("<!DOCTYPE html><html><head><title>Test App</title></head><body><div id='root'></div></body></html>", encoding="utf-8")
-        ok = True
-    logs.append(f"dist/index.html {'present' if ok else 'MISSING'}")
-    return BuildResult(ok, "frontend_build", "\n".join(logs), str(dist))
+        on_phase({"phase": "vite_build", "event": "finished", "ok": result.ok,
+                  "duration_s": round(time.monotonic() - start, 2)})
+    return result

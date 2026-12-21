@@ -6,6 +6,7 @@ export interface User {
 }
 
 export interface Project {
+  project_number?: number | null;
   id: number;
   name: string;
   description: string;
@@ -24,7 +25,18 @@ export interface StageState {
   status: "pending" | "running" | "completed" | "failed" | "skipped";
 }
 
+export type ExecutionMode = "auto" | "standard" | "advanced";
+
 export interface Workflow {
+  provider_wait?: { until: number; attempt: number; limit: number; provider: string; reason: string } | null;
+  execution_mode?: ExecutionMode;
+  harness?: {
+    decisions: {assignment: string; engine: string; reason: string}[];
+    tests_passed?: number;
+    journeys_passed?: number;
+    record_smoke?: string | null;
+    packages?: Record<string, string>;
+  } | null;
   status: string;
   stage: string;
   progress: number;
@@ -80,6 +92,12 @@ export interface AnalysisObj {
 }
 
 export interface PlanObj {
+  requirement_delivery?: {
+    requirement_id: string;
+    prototype_criteria: number[];
+    engineering_phase: string;
+    deferred_reason?: string;
+  }[];
   summary: string;
   prototype_scope: {
     goal: string;
@@ -87,9 +105,10 @@ export interface PlanObj {
     interactions: string[];
     include: string[];
     out_of_scope: string[];
+    acceptance_criteria?: string[];
   };
   full_application_plan: {
-    phases: { name: string; description: string; tasks: string[] }[];
+    phases: { name: string; description: string; tasks: string[]; depends_on?: string[]; completion_criteria?: string[] }[];
     stack: {
       language?: string;
       frontend: string;
@@ -154,6 +173,64 @@ export interface DownloadPackage {
   url: string;
 }
 
+export interface ProjectMemoryBlock {
+  artifact_type: string;
+  source: string;
+  version: number;
+  score: number;
+  text: string;
+}
+
+export interface DebugRecord {
+  id: number;
+  run_id: string;
+  iteration: number;
+  diagnosis: string;
+  fix_applied: string;
+  component: string;
+  created_at: string;
+}
+
+export interface ReviewFinding {
+  severity: string;
+  area: string;
+  finding: string;
+  suggestion: string;
+}
+
+export interface ReviewRecord {
+  id: number;
+  iteration: number;
+  requirement_compliance: string;
+  architecture_consistency: string;
+  implementation_completeness: string;
+  code_quality: string;
+  verdict: string;
+  findings: ReviewFinding[];
+  created_at: string;
+}
+
+export interface SecurityCheck {
+  area: string;
+  status: string;
+  detail: string;
+}
+
+export interface SecurityRecord {
+  id: number;
+  iteration: number;
+  verdict: string;
+  critical_issues: number;
+  checks: SecurityCheck[];
+  created_at: string;
+}
+
+export interface ProjectFile {
+  name: string;
+  size: number;
+  path: string;
+}
+
 export interface StreamMessage {
   event: string;
   event_type: string;
@@ -164,4 +241,5 @@ export interface StreamMessage {
   status: string;
   progress: number;
   timestamp: string;
+  payload?: Record<string, unknown>;
 }

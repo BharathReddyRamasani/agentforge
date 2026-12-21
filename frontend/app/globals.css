@@ -25,10 +25,23 @@
     --color-success: #13764a;
     --color-danger: #c0262d;
 
+    --af-void: #090b12;
+    --af-panel: #111521;
+    --af-panel-raised: #171d2a;
+    --af-panel-line: rgba(191, 204, 230, 0.11);
+    --af-text: #f1f4fb;
+    --af-muted: #94a0b5;
+    --af-violet: #a78bfa;
+    --af-cyan: #67e8f9;
+
     --radius-xs: 10px;
     --radius-control: 16px;
     --radius-card-sm: 22px;
     --radius-card: 30px;
+  }
+
+  html {
+    scroll-behavior: smooth;
   }
 
   body {
@@ -41,15 +54,62 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow-x: clip;
-    selection-background-color: var(--color-violet);
-    selection-color: #ffffff;
   }
 
   ::selection {
     background-color: #5b14f5;
     color: #ffffff;
   }
+
+  :focus-visible {
+    outline: 2px solid #a78bfa;
+    outline-offset: 3px;
+  }
 }
+
+.workspace-canvas {
+  background:
+    radial-gradient(ellipse at 80% -10%, rgba(108, 76, 190, .13), transparent 40rem),
+    radial-gradient(ellipse at 12% 34%, rgba(41, 91, 121, .07), transparent 38rem),
+    var(--af-void);
+}
+
+/* Retheme existing phase screens without changing their workflow logic. */
+.workspace-canvas .bg-white { background-color: #111521; }
+.workspace-canvas .bg-soft { background-color: #0c1019; }
+.workspace-canvas .bg-ink { background-color: #a78bfa; }
+.workspace-canvas .bg-slate-50, .workspace-canvas .bg-slate-100 { background-color: #151b27; }
+.workspace-canvas .bg-indigo-50, .workspace-canvas .bg-indigo-100 { background-color: rgba(167, 139, 250, .11); }
+.workspace-canvas .bg-emerald-50, .workspace-canvas .bg-emerald-100 { background-color: rgba(52, 211, 153, .09); }
+.workspace-canvas .bg-red-50, .workspace-canvas .bg-rose-50 { background-color: rgba(251, 113, 133, .09); }
+.workspace-canvas .bg-amber-50 { background-color: rgba(251, 191, 36, .09); }
+.workspace-canvas .bg-violet-soft { background-color: rgba(167, 139, 250, .12); }
+.workspace-canvas .text-slate-900, .workspace-canvas .text-slate-800 { color: #f1f4fb; }
+.workspace-canvas .text-slate-700 { color: #d2d9e5; }
+.workspace-canvas .text-slate-600 { color: #aab5c7; }
+.workspace-canvas .text-slate-500 { color: #8794a9; }
+.workspace-canvas .text-slate-400 { color: #78869b; }
+.workspace-canvas .text-ink { color: #f1f4fb; }
+.workspace-canvas .text-ink-2 { color: #e2e8f0; }
+.workspace-canvas .text-muted { color: #94a0b5; }
+.workspace-canvas .text-faint { color: #758198; }
+.workspace-canvas .text-indigo-900, .workspace-canvas .text-indigo-800,
+.workspace-canvas .text-indigo-700, .workspace-canvas .text-indigo-600,
+.workspace-canvas .text-violet-deep { color: #c4b5fd; }
+.workspace-canvas .text-emerald-800, .workspace-canvas .text-emerald-700,
+.workspace-canvas .text-emerald-600 { color: #86efac; }
+.workspace-canvas .text-red-700, .workspace-canvas .text-red-600,
+.workspace-canvas .text-rose-700, .workspace-canvas .text-rose-600 { color: #fda4af; }
+.workspace-canvas .text-amber-800, .workspace-canvas .text-amber-700,
+.workspace-canvas .text-amber-600 { color: #fcd34d; }
+.workspace-canvas .border-slate-100, .workspace-canvas .border-slate-200,
+.workspace-canvas .border-slate-300, .workspace-canvas .border-line,
+.workspace-canvas .border-line-strong { border-color: rgba(191, 204, 230, .11); }
+.workspace-canvas .border-indigo-100, .workspace-canvas .border-indigo-200,
+.workspace-canvas .border-emerald-100, .workspace-canvas .border-emerald-200,
+.workspace-canvas .border-red-200, .workspace-canvas .border-rose-200,
+.workspace-canvas .border-amber-200 { border-color: rgba(191, 204, 230, .15); }
+.workspace-canvas input, .workspace-canvas textarea, .workspace-canvas select { color-scheme: dark; }
 
 /* Custom scrollbar */
 ::-webkit-scrollbar {
@@ -67,7 +127,6 @@
   background: rgba(91, 20, 245, 0.6);
 }
 
-/* Big tight display type: The signature uppercase grotesk */
 .display {
   font-weight: 600;
   text-transform: uppercase;
@@ -75,7 +134,6 @@
   letter-spacing: -0.055em;
 }
 
-/* Small caption caps (12px), used for labels and status badges */
 .caps {
   font-size: 0.75rem;
   font-weight: 600;
@@ -84,7 +142,6 @@
   text-transform: uppercase;
 }
 
-/* An iridescent fill for avatars, pills and highlights */
 .holo-fill {
   background:
     radial-gradient(120% 90% at 20% 15%, #ffffff 0%, transparent 38%),
@@ -104,3 +161,47 @@
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid rgba(227, 227, 232, 0.8);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.forge-home{--paper:#f6f5ef;--ink:#20251f;--leaf:#d2f497;background:var(--paper);color:var(--ink);font-family:Inter,"Segoe UI",sans-serif}
+.forge-nav,.forge-hero,.forge-process,.forge-foot{max-width:1536px;margin:auto;padding-inline:clamp(20px,5vw,88px)}
+.forge-nav,.forge-nav nav,.forge-wordmark,.forge-links,.forge-button,.forge-foot,.exhibit-buttons{display:flex;align-items:center}
+.forge-nav,.forge-foot{justify-content:space-between}.forge-nav{height:84px;border-bottom:1px solid #c9cdc2}.forge-nav nav,.forge-links{gap:clamp(14px,2vw,34px);font-size:14px;font-weight:600}.forge-wordmark{gap:9px;font-size:24px;font-weight:730;letter-spacing:-.065em}.forge-wordmark svg{background:#263022;color:#dcffb6;border-radius:7px;padding:5px;width:33px;height:33px}
+.forge-button{justify-content:space-between;gap:24px;background:var(--ink);color:white;padding:13px 19px;border-radius:6px;transition:background .2s,transform .2s}.forge-button:hover{background:#394831;transform:translateY(-2px)}
+.forge-hero{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:4vw;padding-block:clamp(38px,6vw,90px)}.forge-kicker,.exhibit-console span{font:600 11px/1.6 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.12em}.forge-kicker{display:flex;align-items:center;gap:9px}.forge-kicker span{width:8px;height:8px;background:#658451}.forge-intro h1{font-size:clamp(70px,8vw,135px);letter-spacing:-.085em;line-height:.92;font-weight:560;margin:30px 0}.forge-intro em{font-family:Georgia,serif;font-weight:400;color:#5b7150}.forge-deck{font-size:clamp(16px,1.4vw,21px);color:#50584c;max-width:38ch;line-height:1.55}.forge-links{margin-top:32px;flex-wrap:wrap}
+.forge-exhibit{position:relative;isolation:isolate;overflow:hidden;aspect-ratio:1.06;background:#1a211c;border:1px solid #333e33;border-radius:12px;color:#f3f6ed;display:flex;align-items:center;justify-content:center}.exhibit-grid{position:absolute;inset:0;background-image:linear-gradient(#b2bfa412 1px,transparent 1px),linear-gradient(90deg,#b2bfa412 1px,transparent 1px);background-size:36px 36px}.exhibit-grid i{position:absolute;inset:13% 10% 27%;border:1px solid #b2bfa449;border-radius:50%;transform:rotate(-23deg)}.exhibit-grid i+i{transform:rotate(50deg)}.exhibit-object{position:absolute;width:79%;height:79%;object-fit:contain;top:-2%;filter:drop-shadow(0 13px 22px #0005);animation:forge-enter .45s ease-out}.exhibit-console{position:absolute;bottom:0;left:0;right:0;background:#202920;border-top:1px solid #485443;padding:20px 5%;display:flex;align-items:center;justify-content:space-between;gap:12px}.exhibit-console span{color:#cfedaf;font-size:10px}.exhibit-console h2{font-size:clamp(19px,2vw,30px);line-height:1.25;letter-spacing:-.04em}.exhibit-console p{font-size:12px;color:#c6cebe}.exhibit-buttons button{border:1px solid #697561;padding:8px}.exhibit-buttons button:hover{background:#354533}
+.forge-process{padding-block:32px 64px;border-top:1px solid #c9cdc2;scroll-margin-top:20px}.forge-process h2{font-size:clamp(26px,3vw,42px);letter-spacing:-.055em;font-weight:600}.forge-process>div{display:grid;grid-template-columns:repeat(4,1fr);margin-top:22px;gap:24px}.forge-process article{border-top:2px solid #849479;padding-top:15px}.forge-process h3{font-weight:650}.forge-process p{font-size:14px;color:#525b4e;max-width:32ch;margin-top:7px}.forge-foot{border-top:1px solid #c9cdc2;padding-block:22px;font-size:13px}
+@keyframes forge-enter{from{opacity:.3;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}
+@media(max-width:760px){.forge-nav{height:66px}.workflow-nav{display:none}.forge-hero{grid-template-columns:1fr;gap:32px}.forge-process>div{grid-template-columns:1fr 1fr}.forge-exhibit{aspect-ratio:1.25}.forge-nav .forge-button{gap:7px;padding:9px 12px}.forge-wordmark{font-size:21px}.exhibit-console p{max-width:28ch}}
+@media(prefers-reduced-motion:reduce){.exhibit-object{animation:none}.forge-button:hover{transform:none}}
+
+.forge-dialog::backdrop{background:#07100bd6;backdrop-filter:blur(4px)}
+.review-studio>div:first-child,.review-studio .grid>div:last-child{background:#17201b;border-color:#39473d;backdrop-filter:none}
+.review-studio .grid>div:first-child{background-color:#242e27;background-image:radial-gradient(#72836c66 1px,transparent 1px);background-size:14px 14px;padding:clamp(8px,1.5vw,24px);border-color:#445046}
+.studio-window{display:flex;align-items:center;gap:16px;border-bottom:1px solid #c4c9c0;background:#e6eadf;color:#374534;padding:9px 13px;font:11px ui-monospace,monospace}.studio-window span:first-child{color:#83947e;letter-spacing:2px}.review-studio iframe{display:block}.review-studio select,.review-studio textarea{background:#111b16;color:#e5efdf}
+.review-studio button[aria-label],.review-studio select{min-height:40px}
+.workspace-canvas :is(button,a,input,textarea,select,summary):focus-visible,.forge-home :focus-visible{outline:3px solid #8aa9ef;outline-offset:3px}
+
+.decision-queue{margin:0 0 24px;padding:20px clamp(16px,3vw,32px);background:#d9edbf;border-radius:8px;color:#1c2b1d}.decision-queue h2{font-size:22px;font-weight:620;letter-spacing:-.04em}.decision-queue a{display:flex;justify-content:space-between;gap:15px;margin-top:12px;padding-top:12px;border-top:1px solid #a6b798;font-size:14px}.decision-queue a span:last-child{font-weight:650}
+.workspace-canvas{background:#101613}.workspace-canvas main{min-width:0}.workspace-canvas .text-slate-600{color:#93a093}.workspace-canvas .text-slate-500{color:#a6aea6}.workspace-canvas [aria-current=page]{box-shadow:inset 3px 0 #caeda2}
+
+.stage-ledger{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1px;background:#344037;border:1px solid #344037;margin-bottom:20px}.stage-ledger li{background:#19221c;padding:12px;font-size:13px}.stage-ledger span{display:block;font:11px ui-monospace,monospace;color:#adbaae;margin-top:4px}.stage-ledger [data-state=completed]{border-top:2px solid #b8d892}.stage-ledger [data-state=running]{border-top:2px solid #a6cfec}.studio-history{border-top:1px solid #485447;padding-block:14px;color:#d9e6d5;font-size:13px}.studio-history summary{cursor:pointer;font-weight:650}.studio-history li{display:flex;align-items:center;flex-wrap:wrap;gap:16px;padding:10px 0;border-bottom:1px solid #303a32}.studio-history button{text-decoration:underline}.studio-history time{margin-left:auto;color:#a3b0a3}
+
+.forge-auth{overflow:hidden;background:#111a15;background-image:radial-gradient(#5b715044 1px,transparent 1px);background-size:28px 28px}.forge-auth>div.pointer-events-none{display:none}.forge-auth form{background:#1a251d;border-color:#43513f;box-shadow:0 22px 80px #0003}.forge-auth form input{background:#111a15;border-color:#52614d}.forge-auth form button[type=submit]{background:#d2edb4;color:#182416;box-shadow:none}.forge-auth form h1{font-size:28px;line-height:1.16}.forge-auth>.relative{margin-top:42px}
+
+@media(prefers-reduced-motion:no-preference){.workspace-transition{animation:workspace-arrive .22s ease-out}.forge-dialog[open]{animation:workspace-arrive .16s ease-out}}
+@keyframes workspace-arrive{from{opacity:.72;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+.forge-hero>*{min-width:0}.forge-exhibit{width:100%}.forge-process>div>*{min-width:0}
+@media(max-width:380px){.forge-nav{padding-inline:12px}.forge-nav nav{gap:10px}.forge-wordmark{gap:5px;font-size:19px}.forge-nav .forge-button{padding:8px;font-size:12px}.forge-links{gap:12px}.forge-process>div{gap:14px}.exhibit-console{padding:10px}.exhibit-console p{font-size:11px}}
+.review-studio [class~="bg-emerald-50/80"] { background-color: #19392b; color: #b5f3cd; }
+.review-studio [class~="bg-slate-50/80"], .review-studio [role="group"][aria-label="Preview viewport size"] { background-color: #28332c; border-color: #46544b; }

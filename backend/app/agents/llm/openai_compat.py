@@ -38,7 +38,7 @@ class OpenAICompatibleLLMProvider(BaseLLMProvider):
     ) -> str:
         if not self.api_key:
             raise LLMAuthError(
-                f"{self.name}: missing API key — set LLM_API_KEY",
+                f"{self.name}: missing API key — set {PROVIDERS[self.name].api_key_env}",
                 provider=self.name, model=self.model,
             )
         temperature, max_tokens, timeout = self._defaults(temperature, max_tokens, timeout)
@@ -56,3 +56,28 @@ class OpenAICompatibleLLMProvider(BaseLLMProvider):
                 client.close()
         self.last_usage = {"provider": self.name, "model": self.model, **usage}
         return text
+
+
+class GroqProvider(OpenAICompatibleLLMProvider):
+    name = "groq"
+
+    def __init__(self, api_key=None, model=None, transport=None):
+        cfg = PROVIDERS[self.name]
+        super().__init__(api_key=api_key or settings.groq_api_key, model=model or cfg.default_model,
+                         base_url=cfg.default_base_url, transport=transport)
+        # A generic API key must never be forwarded to Groq.
+        self.api_key = api_key or settings.groq_api_key
+
+
+class SandBaseProvider(OpenAICompatibleLLMProvider):
+    name = "sandbase"
+
+    def __init__(self, api_key=None, model=None, transport=None):
+        from app.agents.llm.free import SANDBASE
+
+        cfg = PROVIDERS[self.name]
+        model = model or cfg.default_model
+        if (self.name, model) not in SANDBASE:
+            raise ValueError("Only approved free SandBase models are enabled")
+        super().__init__(model=model, base_url=cfg.default_base_url, transport=transport)
+        self.api_key = api_key or settings.sandbase_api_key

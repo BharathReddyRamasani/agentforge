@@ -64,8 +64,6 @@ def _ensure_postgres_database() -> None:
 def run_migrations() -> None:
     """Run Alembic migrations to head."""
     _ensure_sqlite_dir()
-    if not settings.is_sqlite:
-        _ensure_postgres_database()
     from alembic import command
     from alembic.config import Config
 
@@ -83,6 +81,14 @@ def init_db() -> None:
     _ensure_sqlite_dir()
     if settings.is_sqlite:
         Base.metadata.create_all(bind=engine)
+        with engine.connect() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            if not any(c["name"] == "project_number" for c in sa.inspect(conn).get_columns("projects")):
+                conn.exec_driver_sql("ALTER TABLE projects ADD COLUMN project_number INTEGER")
+                conn.exec_driver_sql("""WITH numbered AS (SELECT id, row_number() OVER (PARTITION BY owner_id ORDER BY id) AS n FROM projects)
+        UPDATE projects SET project_number = (SELECT n FROM numbered WHERE numbered.id = projects.id)""")
+                conn.exec_driver_sql("CREATE UNIQUE INDEX uq_project_number ON projects(owner_id, project_number)")
+            conn.commit()
         logger.info("SQLite database initialized via create_all")
     else:
         run_migrations()
