@@ -97,6 +97,8 @@ class WorkflowRunner:
         lease = job.get("lease")
         deferred = False
         db: Session = self.db_factory()
+        from app.orchestrator import cancellation
+        token = cancellation.active.set((self.db_factory, project_id, lease) if lease else None)
         try:
             project = db.get(Project, project_id)
             if project is None:
@@ -156,16 +158,22 @@ class WorkflowRunner:
             except Exception:
                 logger.exception("failure handling crashed", extra={"project_id": project_id})
         finally:
+            cancellation.active.reset(token)
             # Release the job lease so cancel/retry report truthfully afterwards —
             # but never clear a NEWER lease (a retriggered job owns it now).
             try:
                 if lease is not None and not deferred:
-                    db.query(WorkflowState).filter_by(project_id=project_id, job_id=lease).update(
-                        {WorkflowState.job_id: None}, synchronize_session=False,
-                    )
+                    released = db.query(WorkflowState).filter_by(
+                        project_id=project_id, job_id=lease, cancel_requested=False
+                    ).update({WorkflowState.job_id: None}, synchronize_session=False)
+                    if not released:
+                        pending = db.query(WorkflowState).populate_existing().filter_by(
+                            project_id=project_id, job_id=lease, cancel_requested=True).first()
+                        if pending:
+                            self._mark_cancelled(db, db.get(Project, project_id), pending)
                     db.commit()
             except Exception:
-                pass
+                logger.exception("Workflow lease cleanup failed", extra={"project_id": project_id})
             db.close()
 
     # ------------------------------------------------------------- primitives
@@ -177,19 +185,8 @@ class WorkflowRunner:
             raise WorkflowCancelledError()
 
     def _mark_cancelled(self, db: Session, project: Project, wf: WorkflowState) -> None:
-        """Idempotent cancellation marking (safe to call twice)."""
-        changed = project.status != ProjectStatus.CANCELLED
-        try:
-            transition(db, project, ProjectStatus.CANCELLED)
-        except InvalidTransitionError:
-            changed = False
-        wf.state = "CANCELLED"
-        wf.cancel_requested = False
-        wf.job_id = None
-        wf.finished_at = utcnow()
-        db.commit()
-        if changed:
-            ev.emit_event(db, project.id, "workflow_cancelled", message="Workflow cancelled by user", status="cancelled", owner_id=project.owner_id, notify=True)
+        from app.orchestrator.cancellation import finish
+        finish(db, project, wf)
 
     def _stage_start(self, db: Session, project: Project, wf: WorkflowState, stage: str, message: str, agent: str = "") -> None:
         self._check_cancel(db, project, wf)
@@ -201,6 +198,7 @@ class WorkflowRunner:
         ev.emit_event(db, project.id, "stage_started", stage=stage, agent=agent, message=message)
 
     def _stage_done(self, db: Session, project: Project, wf: WorkflowState, stage: str, message: str, agent: str = "") -> None:
+        self._check_cancel(db, project, wf)
         states = dict(wf.stage_states or {})
         states[stage] = "completed"
         wf.stage_states = states

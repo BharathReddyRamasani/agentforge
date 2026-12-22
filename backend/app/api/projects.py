@@ -88,7 +88,7 @@ def _trigger(db: Session, project: Project, job_type: str, params: dict | None =
         # Reset stale markers only if this retry actually wins the lease.
         guard = guard.filter(WorkflowState.state == wf.state)
         claim[WorkflowState.stage_states] = {
-            key: "pending" if value == "running" else value for key, value in (wf.stage_states or {}).items()
+            key: "pending" if value in ("running", "cancelled") else value for key, value in (wf.stage_states or {}).items()
         }
     claimed = guard.update(claim)
     if not claimed:
@@ -508,17 +508,27 @@ def start_engineering(project_id: int, options: EngineeringOptions | None = None
 
 
 @router.post("/{project_id}/cancel", response_model=MessageResponse)
-def cancel_workflow(project_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def cancel_workflow(project_id: int, lease_id: str | None = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     project = get_owned_project(project_id, user, db)
     wf = get_or_create_workflow(db, project)
-    if project.status in (ProjectStatus.COMPLETED, ProjectStatus.FAILED, ProjectStatus.CANCELLED):
-        raise HTTPException(status_code=409, detail=f"Nothing running to cancel (current: {project.status.value})")
+    if project.status == ProjectStatus.COMPLETED or (lease_id and wf.job_id != lease_id):
+        raise HTTPException(status_code=409, detail="The active workflow changed. Refresh the project.")
     if not wf.job_id:
         raise HTTPException(status_code=409, detail="No active workflow job to cancel — the project is waiting (for review, approval, or its next step), not running")
     lease = wf.job_id
+    # Compete atomically with the worker claim. Pending jobs and delayed
+    # recoveries need no worker to acknowledge cancellation.
+    stopped = db.query(WorkflowJob).filter(
+        WorkflowJob.lease == lease, WorkflowJob.project_id == project.id,
+        WorkflowJob.status.in_(("pending", "waiting"))).update({"status": "cancelled"})
     if not db.query(WorkflowState).filter_by(id=wf.id, job_id=lease).update({"cancel_requested": True}):
         db.rollback()
         raise HTTPException(status_code=409, detail="The active job changed. Refresh the project.")
+    if stopped:
+        from app.orchestrator.cancellation import finish
+        finish(db, project, wf)
+        audit(db, user.id, project.id, "workflow_cancelled", f"job={lease}")
+        return MessageResponse(status="cancelled", message="Workflow cancelled")
     audit(db, user.id, project.id, "workflow_cancel_requested", f"job={lease}")
     return MessageResponse(status="cancelling", message="Cancellation requested — the running workflow will stop at the next checkpoint")
 

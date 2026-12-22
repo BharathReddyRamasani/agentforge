@@ -317,6 +317,9 @@ class BaseLLMProvider(ABC):
                     exc.details["truncated"] = True
                 raise
             except Exception as exc:  # unexpected transport failure
+                from app.services.opencode.runtime import Cancelled
+                if isinstance(exc, Cancelled):
+                    raise
                 raise LLMAPIError(f"{self.name}: request failed: {exc}", provider=self.name) from exc
             finish = str((self.last_usage or {}).get("finish_reason") or "unknown").lower()
             recover_length = finish in {"length", "max_tokens", "max_output_tokens"}

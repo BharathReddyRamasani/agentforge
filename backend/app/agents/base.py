@@ -93,9 +93,12 @@ class BaseAgent:
         db.commit()
         db.refresh(task)
         emit_event(db, project.id, "agent_started", stage=self.stage, agent=self.name, message=f"{self.name} started")
+        from app.orchestrator.cancellation import Cancelled, check
         start = time.monotonic()
         try:
+            check()
             result, usage = self._execute(db, project, task, payload_input)
+            check()
             duration = round((time.monotonic() - start) * 1000, 1)
             db.add(
                 AgentExecution(
@@ -120,6 +123,9 @@ class BaseAgent:
             emit_event(db, project.id, "agent_completed", stage=self.stage, agent=self.name,
                        message=f"{self.name} completed{route}")
             return result
+        except Cancelled:
+            # The workflow finalizer closes running tasks with the lease.
+            raise
         except Exception as exc:
             duration = round((time.monotonic() - start) * 1000, 1)
             task.status = "failed"

@@ -28,10 +28,25 @@ async def _bounded_post(url, headers, payload, timeout, deadline):
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=min(10.0, timeout))) as client:
             return await client.post(url, headers=headers, json=payload)
 
+    from app.orchestrator.cancellation import active, check
+
+    # Cancel the actual socket task and await client cleanup before the worker
+    # acknowledges the lease. A cancelled call must never trigger fallback.
+    end = min(deadline, time.monotonic() + timeout)
+    request = asyncio.create_task(exchange())
     try:
-        return await asyncio.wait_for(exchange(), timeout=min(timeout, deadline - time.monotonic()))
-    except asyncio.TimeoutError:
-        raise httpx.ReadTimeout("Model request deadline reached") from None
+        while True:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise httpx.ReadTimeout("Model request deadline reached")
+            interval = min(remaining, 0.5) if active.get() else remaining
+            done, _ = await asyncio.wait({request}, timeout=interval)
+            check()
+            if done:
+                return request.result()
+    finally:
+        request.cancel()
+        await asyncio.gather(request, return_exceptions=True)
 
 
 def post_json(
@@ -53,10 +68,12 @@ def post_json(
     own_client = client is None
     try:
         deadline = pool_deadline.get()
-        if client is None and deadline is None:
+        from app.orchestrator.cancellation import active, check
+        if client is None and deadline is None and not active.get():
             client = httpx.Client(timeout=timeout)
         attempt = 0
         while True:
+            check()
             try:
                 deadline = pool_deadline.get()
                 if deadline is not None:
@@ -69,7 +86,7 @@ def post_json(
                 reserve(provider, model, url, headers, payload)
                 limits = httpx.Timeout(timeout, connect=min(10.0, timeout)) if pool_call.get() else timeout
                 if client is None:
-                    resp = asyncio.run(_bounded_post(url, headers, payload, timeout, deadline))
+                    resp = asyncio.run(_bounded_post(url, headers, payload, timeout, deadline or time.monotonic() + timeout))
                 else:
                     resp = client.post(url, headers=headers, json=payload, timeout=limits)
             except httpx.TimeoutException as exc:
@@ -110,7 +127,14 @@ def post_json(
                 failure = err
                 raise err
             delay = min(2**attempt + random.uniform(0, 0.5), 30.0)
-            time.sleep(max(delay, pause))
+            delay = max(delay, pause)
+            if active.get():
+                end = time.monotonic() + delay
+                while (remaining := end - time.monotonic()) > 0:
+                    time.sleep(min(remaining, 0.5))
+                    check()
+            else:
+                time.sleep(delay)
             attempt += 1
     finally:
         circuits.finish(ticket, failure)

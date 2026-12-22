@@ -22,7 +22,7 @@ export interface Project {
 export interface StageState {
   key: string;
   label: string;
-  status: "pending" | "running" | "completed" | "failed" | "skipped";
+  status: "pending" | "running" | "completed" | "failed" | "cancelled" | "skipped";
 }
 
 export type ExecutionMode = "auto" | "standard" | "advanced";

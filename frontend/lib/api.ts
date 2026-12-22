@@ -125,7 +125,7 @@ export const api = {
     apiUrl(`/api/projects/${id}/application/preview/`, token),
 
   startEngineering: (token: string, id: number, execution_mode: ExecutionMode = "auto") => post(`/api/projects/${id}/engineering/start`, token, { execution_mode }),
-  cancel: (token: string, id: number) => post(`/api/projects/${id}/cancel`, token),
+  cancel: (token: string, id: number, lease: string) => post(`/api/projects/${id}/cancel?lease_id=${encodeURIComponent(lease)}`, token),
   retry: (token: string, id: number, execution_mode?: ExecutionMode) => post(`/api/projects/${id}/retry`, token, execution_mode ? { execution_mode } : undefined),
 
   getWorkflow: (token: string, id: number) => get<Workflow>(`/api/projects/${id}/workflow`, token),

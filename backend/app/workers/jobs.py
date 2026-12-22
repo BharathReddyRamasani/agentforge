@@ -60,6 +60,11 @@ def dispatch(lease: str):
             from app.services.opencode.adapter import recover
             recover(db, lease)
             project = db.get(Project, job.project_id)
+            db.refresh(workflow)
+            if workflow.cancel_requested:
+                from app.orchestrator.cancellation import finish
+                finish(db, project, workflow)
+                return
             project.status = ProjectStatus.FAILED
             workflow.state = "FAILED"
             workflow.job_id = None

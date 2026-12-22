@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
 import uuid
 
 from app.core.config import settings
@@ -9,6 +11,37 @@ from app.core.config import settings
 
 class SandboxUnavailable(RuntimeError):
     """The container runtime could not start the validator."""
+
+
+def _execute(command, data, timeout, name):
+    from app.orchestrator.cancellation import active, check
+    if not active.get():
+        return subprocess.run(command, input=data, capture_output=True, timeout=timeout)
+    check()
+    end = time.monotonic() + timeout
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        with ThreadPoolExecutor(max_workers=1) as io:
+            transfer = io.submit(proc.communicate, data)
+            try:
+                while not transfer.done():
+                    check()
+                    remaining = end - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    try:
+                        transfer.result(timeout=min(0.5, remaining))
+                    except TimeoutError:
+                        continue
+                stdout, stderr = transfer.result()
+                check()
+                return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+            except BaseException as exc:
+                if proc.poll() is None:
+                    proc.kill()
+                if not isinstance(exc, subprocess.TimeoutExpired):
+                    # Remove only this invocation's randomly named sandbox.
+                    subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=20)
+                raise
 
 
 def run_isolated(task: str, payload: dict, timeout: int) -> str:
@@ -25,7 +58,7 @@ def run_isolated(task: str, payload: dict, timeout: int) -> str:
         settings.sandbox_image, "-I", "/opt/agentforge/" + script, task,
     ]
     try:
-        proc = subprocess.run(command, input=json.dumps(payload).encode(), capture_output=True, timeout=timeout)
+        proc = _execute(command, json.dumps(payload).encode(), timeout, name)
     except FileNotFoundError as exc:
         raise SandboxUnavailable("Docker executable unavailable; restore the prototype validation runtime") from exc
     except subprocess.TimeoutExpired as exc:

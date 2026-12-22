@@ -56,6 +56,9 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
   const [phase, setPhase] = useState<string | null>(null);
   const [retryMode, setRetryMode] = useState<ExecutionMode>();
   const [retrying, setRetrying] = useState(false);
+  const [confirmLease, setConfirmLease] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [cancelError, setCancelError] = useState("");
 
   const valid = Number.isSafeInteger(projectId) && projectId > 0;
   const current = valid && project?.id === projectId;
@@ -87,7 +90,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
     !workflow.stages.some(s => s.key === "prototype" && s.status === "running");
   const active = phase ?? (awaitingPlan ? "Requirements" : awaitingBuild ? "Planning" :
     phaseFor(workflow?.status ?? "CREATED", workflow?.stage));
-  const failed = workflow?.status === "FAILED" || workflow?.status === "CANCELLED";
+  const failed = !workflow?.active_job && (workflow?.status === "FAILED" || workflow?.status === "CANCELLED");
   // Interrupted (not failed, not running, not legitimately waiting): worker died or
   // server restarted mid-job. Safe to resume — regeneration is idempotent.
   const WAITING = new Set(["CREATED", "PLANNING", "AWAITING_REVIEW", "APPROVED", "COMPLETED"]);
@@ -136,18 +139,32 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
       )}
       <div className="ws-timeline"><Stepper status={workflow?.status ?? "CREATED"} /></div>
 
-      {workflow?.provider_wait && (
-        <div role="status" className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-          <span>Waiting for AI service availability. Automatic retry {workflow.provider_wait.attempt} of {workflow.provider_wait.limit} at {new Date(workflow.provider_wait.until * 1000).toLocaleTimeString()}. You can leave this page.</span>
-          <button type="button" disabled={workflow.cancel_requested} className="rounded-lg border border-amber-600 px-3 py-2" onClick={async () => {
-            if (!confirm("Cancel this workflow?")) return;
-            try {
-              await api.cancel(token, projectId);
-              await refreshWorkflow(token, projectId);
-            } catch (e) {
-              alert(e instanceof ApiError ? e.message : "Cancellation failed");
-            }
-          }}>{workflow.cancel_requested ? "Cancelling…" : "Cancel workflow"}</button>
+      {workflow?.active_job && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          <span role="status">{workflow.cancel_requested || sending ? "Cancelling workflow…"
+            : confirmLease === workflow.active_job ? "Stop this workflow? You can retry it later."
+            : workflow.provider_wait ? `Waiting for AI service availability. Automatic retry ${workflow.provider_wait.attempt} of ${workflow.provider_wait.limit} at ${new Date(workflow.provider_wait.until * 1000).toLocaleTimeString()}.`
+            : "Workflow running"}</span>
+          {!workflow.cancel_requested && !sending && (confirmLease === workflow.active_job ? (
+            <div className="flex gap-3">
+              <button type="button" onClick={() => setConfirmLease(null)}>Keep running</button>
+              <button type="button" className="rounded-lg bg-red-700 px-3 py-2 text-white" onClick={async () => {
+                setSending(true);
+                setCancelError("");
+                try {
+                  await api.cancel(token, projectId, confirmLease);
+                } catch (e) {
+                  setCancelError(e instanceof ApiError ? e.message : "Cancellation failed");
+                } finally {
+                  setConfirmLease(null);
+                  setSending(false);
+                  await refreshWorkflow(token, projectId);
+                }
+              }}>Confirm cancellation</button>
+            </div>
+          ) : <button type="button" className="rounded-lg border border-amber-600 px-3 py-2"
+              onClick={() => { setCancelError(""); setConfirmLease(workflow.active_job); }}>Cancel workflow</button>)}
+          {cancelError && <span role="alert">{cancelError}</span>}
         </div>
       )}
       {interrupted && (
@@ -166,7 +183,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
       {failed && (
         <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4">
           <AlertTriangle className="h-5 w-5 text-red-500" />
-          <p className="flex-1 text-sm text-red-700">{workflow?.last_error ?? "Workflow failed."}</p>
+          <p className="flex-1 text-sm text-red-700">{workflow?.status === "CANCELLED" ? "Workflow cancelled." : workflow?.last_error ?? "Workflow failed."}</p>
           {project.approved_prototype_version != null && (
             <ExecutionModePicker value={retryMode ?? workflow?.execution_mode ?? "auto"} onChange={setRetryMode} disabled={retrying} />
           )}
