@@ -249,7 +249,13 @@ def test_engineering_packages_the_approved_version_before_design(project, tmp_pa
         pass
 
     def inspect_design(agent, session, item, inputs):
-        assert inputs["approved_prototype"] == approved
+        # Legacy approvals acquire explicit navigation defaults in engineering.
+        expected = {**approved, "journeys": [
+            {**approved["journeys"][0], "start_path": "/", "prerequisites": []}
+        ]}
+        assert inputs["approved_prototype"] == expected
+        assert "start_path" not in approved["journeys"][0]
+        assert "prerequisites" not in approved["journeys"][0]
         assert inputs["requirement"] == "Fit a line"
         raise ReachedArchitecture()
 

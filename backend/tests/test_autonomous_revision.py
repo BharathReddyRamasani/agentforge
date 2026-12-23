@@ -147,7 +147,7 @@ def test_invalid_binding_informs_next_provider(monkeypatch):
     from app.agents.llm.base import LLMValidationError
     from app.agents.llm import free
     from types import SimpleNamespace
-    monkeypatch.setattr(free, "rank", lambda routes: routes)
+    monkeypatch.setattr(free, "rank", lambda routes, task: routes)
     def invalid(*args, **kwargs):
         raise LLMValidationError("Bind only existing non-password fill/select controls")
     def valid(system, payload, schema, task, **kwargs):
@@ -220,7 +220,7 @@ def test_reserved_navigation_guidance_reaches_next_model(monkeypatch):
     from app.agents.llm.base import LLMValidationError
     from app.agents.llm import free
     from types import SimpleNamespace
-    monkeypatch.setattr(free, "rank", lambda routes: routes)
+    monkeypatch.setattr(free, "rank", lambda routes, task: routes)
     def invalid(*args, **kwargs):
         raise LLMValidationError("Navigation IDs are reserved")
     def valid(system, payload, schema, task, **kwargs):
@@ -247,7 +247,7 @@ def test_design_recovery_uses_available_fast_backup(monkeypatch):
     from app.agents.llm.base import LLMValidationError
     from app.agents.llm import free
     from types import SimpleNamespace
-    monkeypatch.setattr(free, "rank", lambda routes: routes)
+    monkeypatch.setattr(free, "rank", lambda routes, task: routes)
     def invalid(*args, **kwargs):
         raise LLMValidationError("Use concrete result text instead of a visibility placeholder")
     def valid(system, payload, schema, task, **kwargs):
@@ -265,7 +265,7 @@ def test_complex_script_has_fast_independent_backup(monkeypatch):
     from app.agents.llm import free
     from app.agents.prototype import PreviewBehavior
     from types import SimpleNamespace
-    monkeypatch.setattr(free, "rank", lambda routes: routes)
+    monkeypatch.setattr(free, "rank", lambda routes, task: routes)
     def slow(*args, **kwargs):
         raise LLMTimeoutError("slow")
     def valid(system, payload, schema, task, **kwargs):
