@@ -116,6 +116,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
     }
   };
 
+  const budget = workflow?.free_budget;
   const handoff = [
     project.name,
     project.description,
@@ -138,6 +139,21 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
         </div>
       )}
       <div className="ws-timeline"><Stepper status={workflow?.status ?? "CREATED"} /></div>
+
+      {budget && (
+        <section aria-label="Free inference usage" className="project-state mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+          <strong className="capitalize">{budget.kind} · free AI</strong>
+          <span>Requests <b className="tabular-nums">{budget.used}/{budget.limit}</b> (max {budget.maximum})</span>
+          <span>Includes repairs <b className="tabular-nums">{budget.repairs}/{budget.repair_limit}</b> (max {budget.repair_maximum})</span>
+          {budget.kind === "engineering" && <>
+            <span>Saved designs <b>{budget.checkpoints}</b></span>
+            <span>Extensions <b>{budget.extensions}</b></span>
+          </>}
+          {budget.kind === "engineering" && workflow?.active_job && (budget.used >= budget.limit * 0.9 || budget.repairs >= budget.repair_limit * 0.9) && (
+            <p className="w-full text-xs">Near the current limit. Additional requests require new stage progress and available provider quota.</p>
+          )}
+        </section>
+      )}
 
       {workflow?.active_job && (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">

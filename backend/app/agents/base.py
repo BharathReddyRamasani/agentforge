@@ -75,15 +75,47 @@ class BaseAgent:
                 files = diagnostic_sources(files, payload_input.get("failure_output", ""))
             if self.task == "validate_integration":
                 files = {k: v for k, v in files.items() if k.endswith((".py", ".ts", ".tsx", ".js", ".jsx"))}
-                payload_input = {"entities": payload_input.get("entities", [])}
+                payload_input = {"entities": payload_input.get("entities", []),
+                                 "engineering_contract": payload_input.get("engineering_contract", {}),
+                                 "contract_evidence": payload_input.get("contract_evidence", [])}
             payload_input = {**payload_input, "source_files": files}
             context = {"context_project": project.name, "context_retrieved": "Current source attached"}
+        elif (self.provider.name == "free_pool" and self.task in {"design_backend", "design_frontend", "generate_tests"}
+              and {"requirement", "analysis", "plan", "approved_prototype"} <= payload_input.keys()):
+            context = {"context_project": project.name, "context_retrieved": "Approved design attached"}
         else:
             context = self.build_context(db, project, payload_input)
         payload = {"task": self.task, "input": payload_input, **context}
-        return infer(db, project, task, lambda: self.provider.complete_json(
-            self.system_prompt(), payload, self.output_schema, self.task, max_retries=settings.max_agent_retries
-        ))
+        native = self.provider.name == "free_pool" and not getattr(self, "use_opencode", False)
+        gguf = self.task == "diagnose_failure" and settings.local_repair_gguf
+        elapsed = 0.0
+        if native and settings.ollama_hybrid and not gguf:
+            from app.agents.llm.local_router import try_local
+            started = time.monotonic()
+            local = try_local(self.task, self.system_prompt(), payload, self.output_schema, project.owner_id)
+            elapsed = time.monotonic() - started
+            if local:
+                return local
+        elif (self.task == "diagnose_failure" and self.provider.name == "free_pool"
+                and (settings.local_repair_gguf or settings.ollama_repair) and not getattr(self, "use_opencode", False)):
+            from app.agents.llm.local_repair import try_repair
+            local = try_repair(self.system_prompt(), payload, self.output_schema)
+            if local:
+                return local
+
+        def cloud():
+            nonlocal elapsed
+            from app.agents.llm.http import local_elapsed
+            token = local_elapsed.set(elapsed)
+            elapsed = 0.0  # A later scheduled recovery owns a new pool deadline.
+            try:
+                return self.provider.complete_json(
+                    self.system_prompt(), payload, self.output_schema, self.task, max_retries=settings.max_agent_retries)
+            finally:
+                local_elapsed.reset(token)
+
+        return infer(db, project, task, cloud, repair=self.task == "diagnose_failure" or any(payload_input.get(k) for k in
+                   ("edit_error", "browser_failure", "missing_interactions")))
 
     def run(self, db: Session, project: Project, payload_input: dict) -> BaseModel:
         """Execute the agent: retrieve context, call the LLM provider, validate output,

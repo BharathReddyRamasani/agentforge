@@ -20,6 +20,7 @@ from app.models.execution import AgentTask, DebugRecord, EngineeringExecution, T
 from app.models.notification import Notification
 from app.models.project import Project, WorkflowState, WorkflowJob
 from app.orchestrator.recovery import wait_info
+from app.orchestrator.budget import budget_info
 from app.models.quality import ReviewRecord, SecurityRecord
 from app.models.user import User
 from app.orchestrator.harness import digest, latest_job, preference
@@ -71,8 +72,12 @@ def get_workflow(project_id: int, user: User = Depends(get_current_user), db: Se
     last_task = db.query(AgentTask).filter(AgentTask.project_id == project.id).order_by(desc(AgentTask.id)).first()
     current_agent = last_task.agent if last_task and last_task.status == "running" else None
     job = latest_job(db, project.id) if project.approved_prototype_version else None
+    active = db.get(WorkflowJob, wf.job_id) if wf.job_id else None
+    current = active or db.query(WorkflowJob).filter_by(project_id=project.id).order_by(
+        desc(WorkflowJob.created_at), desc(WorkflowJob.lease)).first()
     return WorkflowStatus(
-        provider_wait=wait_info(db.get(WorkflowJob, wf.job_id)) if wf.job_id else None,
+        free_budget=budget_info(current) if current and "native_requests" in current.params else None,
+        provider_wait=wait_info(active),
         execution_mode=preference(job), harness=job.params.get("harness") if job else None,
         status=project.status.value, stage=project.current_stage or "", progress=project.progress,
         current_agent=current_agent, stages=_stages(wf, project), last_error=wf.last_error,
@@ -390,7 +395,7 @@ def preview_application(
         token = request.query_params.get("token")
         if token:
             response.set_cookie(PREVIEW_COOKIE, token, httponly=True, samesite="lax",
-                                secure=request.url.scheme == "https", max_age=3600,
+                                secure=request.url.scheme == "https", max_age=7200,
                                 path=f"/api/projects/{project.id}/application/")
         return response
     headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
@@ -418,9 +423,19 @@ async def application_session(socket: WebSocket, project_id: int):
     try:
         owner = await run_in_threadpool(authorize)
     except HTTPException:
+        # Never accept an unauthenticated socket.
         await socket.close(code=1008)
         return
-    await session(socket, workspace.application_dir(project_id), owner)
+    import hashlib
+
+    async def authorized():
+        try:
+            return await run_in_threadpool(authorize) == owner
+        except HTTPException:
+            return False
+
+    identity = hashlib.sha256(socket.cookies[PREVIEW_COOKIE].encode()).hexdigest()
+    await session(socket, workspace.application_dir(project_id), owner, identity, authorized)
 
 
 def _sse_payload(e: ProjectEvent) -> dict:

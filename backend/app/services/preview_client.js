@@ -15,10 +15,29 @@
   }
   for (const key of ["localStorage", "sessionStorage"])
     Object.defineProperty(window, key, {value: storage()});
+  const initial = "AF_PREVIEW_APP_TOKEN";
+  if (initial) localStorage.setItem("app_token", atob(initial));
+  const remove = localStorage.removeItem;
+  const clear = localStorage.clear;
+  function loggedOut() {
+    const logout = localStorage.getItem("app_token");
+    if (logout) parent.postMessage({logout}, "*");
+  }
+  localStorage.removeItem = key => { if (key === "app_token") loggedOut(); remove(key); };
+  localStorage.clear = () => { loggedOut(); clear(); };
   const pending = new Map();
   let serial = 0;
   window.addEventListener("message", event => {
-    if (event.source !== parent || !pending.has(event.data?.id)) return;
+    if (event.source !== parent) return;
+    if (event.data?.offline) {
+      for (const {reject, timer} of pending.values()) {
+        clearTimeout(timer);
+        reject(Error("Preview connection interrupted. Check the result before retrying."));
+      }
+      pending.clear();
+      return;
+    }
+    if (!pending.has(event.data?.id)) return;
     const {id, status, type, body} = event.data;
     const {resolve, reject, timer} = pending.get(id);
     clearTimeout(timer);

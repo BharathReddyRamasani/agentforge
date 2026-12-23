@@ -183,6 +183,13 @@ class LLMGuardrails:
                 # Walk AST to detect dangerous primitives like os.system or shell=True
                 for node in ast.walk(tree):
                     if isinstance(node, ast.Call):
+                        if isinstance(node.func, ast.Name) and node.func.id in {"eval", "exec"}:
+                            audit.add_violation(
+                                rule="DYNAMIC_PYTHON_EXECUTION",
+                                message="Dynamic Python execution is disallowed in generated code",
+                                severity=GuardrailSeverity.HIGH,
+                                sample=node.func.id,
+                            )
                         # Detect os.system
                         if isinstance(node.func, ast.Attribute) and getattr(node.func.value, "id", None) == "os" and node.func.attr == "system":
                             audit.add_violation(

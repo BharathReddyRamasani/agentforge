@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.agents.llm.base import LLMAuthError, LLMRateLimitError, LLMRequestError
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.models.execution import ProviderWindow
+from app.models.execution import ProviderWindow, RoutePerformance
 
 LIGHTNING = ("openrouter", "nvidia/nemotron-3.5-lightning:free")
 FLINT = ("openrouter", "recursive/flint-v1.1:free")
@@ -23,6 +23,11 @@ ULTRA = ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b")
 SUPER = ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b")
 OR_ULTRA = ("openrouter", ULTRA[1] + ":free")
 OR_SUPER = ("openrouter", "nvidia/nemotron-3.5-super-vl:free")
+CF_CODE = ("cloudflare", "@cf/qwen/qwen2.5-coder-32b-instruct")
+CF_SMALL = ("cloudflare", "@cf/openai/gpt-oss-20b")
+CF_LARGE = ("cloudflare", "@cf/openai/gpt-oss-120b")
+GROQ_SMALL = ("groq", "openai/gpt-oss-20b")
+GROQ_LARGE = ("groq", "openai/gpt-oss-120b")
 GROQ = ("groq", "qwen/qwen3.8-27b")
 GEMINI = ("gemini", "gemini-3.5-flash-lite")
 GEMINI_ALT = ("gemini", "gemini-3.1-flash-lite")
@@ -31,18 +36,31 @@ SANDBASE = (("sandbase", "deepseek/deepseek-v4.1-flash:free"),
 ENDPOINTS = {"sandbase": "https://api.sandbase.ai/v1", "groq": "https://api.groq.com/openai/v1", "gemini": "https://generativelanguage.googleapis.com",
              "openrouter": "https://openrouter.ai/api/v1", "nvidia": "https://integrate.api.nvidia.com/v1"}
 PROFILES = {
-    "reason": (GEMINI, GROQ, ULTRA, GEMINI_ALT, QWEN, OR_ULTRA, NIM, LIGHTNING, FLINT),
-    "review": (GEMINI, QWEN, GROQ, GEMINI_ALT, OR_ULTRA, ULTRA, FLINT, NIM, LIGHTNING),
-    "design": (GEMINI, MINIMAX, GROQ, GEMINI_ALT, LIGHTNING, FLINT, QWEN, OR_SUPER, NIM, SUPER),
-    "code": (FLINT, GEMINI, GROQ, GEMINI_ALT, QWEN, MINIMAX, NIM, LIGHTNING),
-    "repair": (GROQ, GEMINI, QWEN, GEMINI_ALT, FLINT, MINIMAX, LIGHTNING, NIM),
-    "routine": (GROQ, GEMINI_ALT, LIGHTNING, GEMINI, NIM, QWEN, MINIMAX, FLINT),
+    "reason": (GEMINI, GROQ, CF_LARGE, ULTRA, GEMINI_ALT, QWEN, OR_ULTRA, NIM, LIGHTNING, FLINT),
+    "review": (GEMINI, CF_LARGE, QWEN, GROQ, GEMINI_ALT, OR_ULTRA, ULTRA, FLINT, NIM, LIGHTNING),
+    "design": (GEMINI, CF_CODE, MINIMAX, GROQ, GEMINI_ALT, LIGHTNING, FLINT, QWEN, OR_SUPER, NIM, SUPER),
+    "code": (FLINT, GEMINI, CF_CODE, GROQ, GEMINI_ALT, QWEN, MINIMAX, NIM, LIGHTNING),
+    "repair": (GROQ, GEMINI, CF_SMALL, QWEN, GEMINI_ALT, FLINT, MINIMAX, LIGHTNING, NIM),
+    "routine": (GROQ, GEMINI_ALT, CF_SMALL, LIGHTNING, GEMINI, NIM, QWEN, MINIMAX, FLINT),
 }
+for profile in PROFILES:
+    PROFILES[profile] += (GROQ_SMALL, GROQ_LARGE) if profile in {"repair", "routine"} else (GROQ_LARGE, GROQ_SMALL)
+
+
+def endpoint(name):
+    if name == "cloudflare":
+        account = settings.cloudflare_account_id
+        if not re.fullmatch("[0-9a-fA-F]{32}", account):
+            raise ValueError("Invalid Workers AI account ID")
+        return f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1"
+    return ENDPOINTS[name]
+
+
 ROLES = {
     "REQUIREMENT_ANALYSIS_AGENT": "reason", "PLANNING_AGENT": "reason", "ARCHITECTURE_AGENT": "reason",
-    "DATABASE_AGENT": "review", "INTEGRATION_AGENT": "review", "REVIEW_CRITIC_AGENT": "review",
-    "SECURITY_QUALITY_AGENT": "review", "PRODUCT_UX_PROTOTYPE_AGENT": "design", "FRONTEND_AGENT": "design",
-    "BACKEND_AGENT": "code", "TESTING_AGENT": "code", "DEBUGGING_AGENT": "repair",
+    "DATABASE_AGENT": "code", "INTEGRATION_AGENT": "repair", "REVIEW_CRITIC_AGENT": "review",
+    "SECURITY_QUALITY_AGENT": "review", "PRODUCT_UX_PROTOTYPE_AGENT": "design", "FRONTEND_AGENT": "code",
+    "BACKEND_AGENT": "code", "TESTING_AGENT": "repair", "DEBUGGING_AGENT": "repair",
     "DOCUMENTATION_AGENT": "routine", "DEPLOYMENT_AGENT": "routine",
 }
 ALLOWED = frozenset(t for group in PROFILES.values() for t in group).union(SANDBASE)
@@ -51,6 +69,9 @@ ALLOWED = frozenset(t for group in PROFILES.values() for t in group).union(SANDB
 def permitted(target):
     if target not in ALLOWED:
         return False
+    if target[0] == "cloudflare":
+        return settings.llm_free_only and settings.free_cloudflare and bool(
+            re.fullmatch("[0-9a-fA-F]{32}", settings.cloudflare_account_id))
     if target[0] == "sandbase":
         return settings.free_sandbase
     if target[0] == "openrouter":
@@ -61,7 +82,7 @@ def permitted(target):
 
 
 def credentials(name):
-    return {"sandbase": settings.sandbase_api_key, "openrouter": settings.openrouter_api_key, "nvidia": settings.nvidia_api_key,
+    return {"cloudflare": settings.cloudflare_api_token, "sandbase": settings.sandbase_api_key, "openrouter": settings.openrouter_api_key, "nvidia": settings.nvidia_api_key,
             "gemini": settings.gemini_api_key, "groq": settings.groq_api_key}.get(name)
 
 
@@ -101,6 +122,23 @@ def pause_model(provider, model, seconds):
         window(model_key((provider, model)), block=time.time() + seconds)
 
 
+def pause_timeout(provider, model):
+    seconds = settings.free_timeout_cooldown_seconds
+    if settings.llm_free_only and (provider, model) in ALLOWED:
+        from app.agents.llm.capacity import locked_row
+        try:
+            with SessionLocal.begin() as db:
+                key = model_key((provider, model))
+                route = locked_row(db, key)
+                history = locked_row(db, "slow:" + key[6:])
+                now = time.time()
+                history.requests = [t for t in history.requests if t > now - 3600][-2:] + [now]
+                seconds = max(seconds, (0, 900, 1800)[len(history.requests) - 1])
+                route.blocked_until = max(route.blocked_until, now + seconds)
+        except SQLAlchemyError:
+            pause_model(provider, model, seconds)
+
+
 def pause_degraded_deployment(provider, model):
     # A wrapped NVIDIA outage also affects the corresponding direct route.
     target = (provider, model)
@@ -116,11 +154,33 @@ _health = {}
 _health_lock = threading.Lock()
 
 
-def record_health(candidate, elapsed, failed):
+def record_health(candidate, elapsed, failed, task=""):
     target = candidate.name, candidate.model
-    if target not in ALLOWED:
+    if target not in ALLOWED and candidate.name != "ollama":
         return
     sample = min(5.0, elapsed / 15) + (6 if failed else 0)
+    if task:
+        from app.agents.llm.policy import TASKS
+        if task in TASKS:
+            try:
+                with SessionLocal.begin() as db:
+                    dialect = postgresql if db.get_bind().dialect.name == "postgresql" else sqlite
+                    now = time.time()
+                    db.execute(dialect.insert(RoutePerformance).values(
+                        task=task, provider=target[0], model=target[1], samples=0, failures=0,
+                        latency=0, penalty=0, updated=now).on_conflict_do_nothing())
+                    row = db.get(RoutePerformance, (task, *target), with_for_update=True)
+                    if not failed:
+                        streak = db.get(ProviderWindow, "slow:" + model_key(target)[6:], with_for_update=True)
+                        if streak:
+                            streak.requests = []
+                    row.samples += 1
+                    row.failures += int(failed)
+                    row.latency += (elapsed - row.latency) / row.samples
+                    row.penalty = .6 * task_penalty(row, now) + .4 * sample
+                    row.updated = now
+            except SQLAlchemyError:
+                pass  # Telemetry must never discard a valid generated result.
     with _health_lock:
         now = time.monotonic()
         old, stamp = _health.get(target, (0, now))
@@ -149,7 +209,21 @@ def select_routes(ordered, large=False):
     return selected
 
 
-def rank(candidates):
+def task_penalty(row, now):
+    return row.penalty * 2 ** (-max(0, now - row.updated) / 900) if row else 0.0
+
+
+def reliability_credit(row, now):
+    """Reward observed success on this task without outranking hard cooldowns."""
+    if not row or not row.samples:
+        return 0.0
+    successful = row.samples - row.failures
+    confidence = successful / (row.samples + 2)
+    freshness = 2 ** (-max(0, now - row.updated) / 900)
+    return 6 * confidence * freshness / (1 + row.latency / 60)
+
+
+def rank(candidates, task=""):
     """Prefer task fit, shift away from busy routes, then diversify the first backup."""
     from app.agents.llm.resilience import circuits
     candidates = list(candidates)
@@ -162,6 +236,14 @@ def rank(candidates):
             rows = {r.provider: r for r in db.scalars(select(ProviderWindow).where(ProviderWindow.provider.in_(keys)))}
     except SQLAlchemyError:
         raise LLMRequestError("Free quota store unavailable") from None
+    performance = {}
+    if task:
+        try:
+            with SessionLocal() as db:
+                performance = {(r.provider, r.model): r for r in db.scalars(
+                    select(RoutePerformance).where(RoutePerformance.task == task))}
+        except SQLAlchemyError:
+            pass
     now = time.time()
     scores, waits = [], []
     for index, (candidate, target) in enumerate(zip(candidates, targets)):
@@ -181,7 +263,10 @@ def rank(candidates):
                 f"{target[0]}: free route cooling down", provider=target[0], model=target[1],
                 details={"retry_after": delay, "attempts": 0}))
             continue
-        score = (index + health_penalty(target) + 2.5 * local["minute"] + 4 * shared["minute"] / shared["rpm"]
+        history = performance.get(target)
+        score = (index - reliability_credit(history, now)
+                 + max(health_penalty(target), task_penalty(history, now))
+                 + 2.5 * local["minute"] + 4 * shared["minute"] / shared["rpm"]
                  + 6 * shared["day"] / shared["daily"] + 0.1 * local["day"])
         scores.append((score, index, candidate))
     ordered = [c for _, _, c in sorted(scores)]
@@ -217,13 +302,13 @@ def rank(candidates):
 def check_target(provider, model, url, token):
     google = provider == "gemini"
     path = f"/v1beta/models/{model}:generateContent" if google else "/chat/completions"
-    if not permitted((provider, model)) or url != ENDPOINTS[provider] + path:
+    if not permitted((provider, model)) or url != endpoint(provider) + path:
         raise LLMRequestError("Blocked by free-only model or endpoint policy", provider=provider)
     if not credentials(provider) or token != ("" if google else "Bearer ") + credentials(provider):
         raise LLMAuthError("Dedicated provider credential required", provider=provider)
 
 
-def reserve(provider, model, url, headers, payload):
+def reserve(provider, model, url, headers, payload, *, charge=None):
     if not settings.llm_free_only:
         return
     google = provider == "gemini"
@@ -234,7 +319,16 @@ def reserve(provider, model, url, headers, payload):
     if provider == "openrouter":
         payload["provider"] = {"max_price": {"prompt": 0, "completion": 0, "request": 0},
                                "require_parameters": True}
-    window(provider, consume=True, model=model)
+    from app.agents.llm.capacity import estimate, reserve_units
+    units = estimate(provider, model, payload)
+
+    def metered(db, capacity):
+        if units:
+            reserve_units(db, provider, units, time.time())
+        if charge:
+            charge(db, capacity)
+
+    window(provider, consume=True, model=model, charge=metered)
 
 
 def observe(provider, headers):
@@ -270,7 +364,8 @@ def usage(row, provider, now, per_model=False):
     rpm, daily = {
         "openrouter": (settings.free_router_rpm, settings.free_router_daily),
         "sandbase": (settings.free_sandbase_rpm, settings.free_sandbase_daily),
-        "groq": (settings.free_groq_rpm, settings.free_groq_daily),
+        "groq": (min(10, settings.free_groq_rpm), min(100, settings.free_groq_daily)),
+        "cloudflare": (4, 50),
         "gemini": (settings.free_gemini_rpm, settings.free_gemini_daily),
         "nvidia": (settings.free_nvidia_rpm, settings.free_nvidia_daily),
     }.get(provider, (settings.free_model_rpm, 1000))
@@ -283,11 +378,11 @@ def usage(row, provider, now, per_model=False):
         for bucket, limit, seconds in ((minute, rpm, 60), (day, daily, 86400)) if len(bucket) >= limit])
     if delay:
         raise LLMRateLimitError(f"{provider}: local free request budget reached", provider=provider,
-                                details={"retry_after": delay})
+                                details={"retry_after": delay, "attempts": 0, "local_quota": True})
     return {"minute": len(minute), "day": len(day), "rpm": rpm, "daily": daily}
 
 
-def window(provider, *, consume=False, block=None, model=None):
+def window(provider, *, consume=False, block=None, model=None, charge=None):
     """Lock the provider before its model. Both reservations commit or neither does."""
     keys = [provider]
     if model:
@@ -306,8 +401,14 @@ def window(provider, *, consume=False, block=None, model=None):
                     return
                 now = time.time()
                 result = usage(row, provider, now, per_model=key != provider)
+                if key == provider:
+                    capacity = result
                 if consume:
                     row.requests = [t for t in row.requests if t > now - 86400] + [now]
+            if consume and charge:
+                # Locks are acquired in provider, model, then job order. Any rejection
+                # rolls back all counters before the HTTP transport is reached.
+                charge(db, capacity)
             return result
     except SQLAlchemyError:
         raise LLMRequestError("Free quota store unavailable", provider=provider) from None

@@ -42,6 +42,8 @@ async def lifespan(app: FastAPI):
         start_inprocess_worker()
         logger.info("in-process worker started", extra={"event": "worker_started"})
     yield
+    from app.services.application_preview import shutdown_previews
+    await shutdown_previews()
     if settings.worker_mode == "thread":
         from app.workers.worker import stop_inprocess_worker
 

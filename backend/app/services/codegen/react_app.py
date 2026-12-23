@@ -156,25 +156,41 @@ def generate_index_html(app_name: str) -> str:
 """
 
 
-def generate_main_tsx() -> str:
+def generate_main_tsx(ui=None) -> str:
+    import json
+    public = sorted({e["start_path"] for e in (ui or {}).get("entries", []) if e["session"] == "anonymous"})
     return """import React from "react";
 import ReactDOM from "react-dom/client";
-import { BrowserRouter, MemoryRouter } from "react-router-dom";
+import { BrowserRouter, MemoryRouter, Navigate, useLocation } from "react-router-dom";
 import App from "./App";
-import { AuthProvider } from "./context/AuthContext";
+import { AuthProvider, useAuth } from "./context/AuthContext";
+import AccountLogin from "./pages/Login";
+import AccountSignup from "./pages/Register";
 import "./index.css";
+
+const publicPaths: string[] = __PUBLIC_PATHS__;
+function SessionGate() {
+  const { pathname } = useLocation();
+  const { user, loading } = useAuth();
+  const path = pathname.replace(/\\/+$/, "") || "/";
+  if (loading) return <p role="status">Checking session...</p>;
+  if (path === "/login") return <AccountLogin />;
+  if (path === "/register") return <AccountSignup />;
+  if (!user && !publicPaths.includes(path)) return <Navigate to="/login" replace />;
+  return <App />;
+}
 
 const Router = (window as any).__AGENTFORGE_PREVIEW__ ? MemoryRouter : BrowserRouter;
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <Router>
       <AuthProvider>
-        <App />
+        <SessionGate />
       </AuthProvider>
     </Router>
   </React.StrictMode>
 );
-"""
+""".replace("__PUBLIC_PATHS__", json.dumps(public))
 
 
 def _sanitize_hex(value: str, fallback: str) -> str:
@@ -303,8 +319,16 @@ export class ApiError extends Error {
 export async function apiFetch<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json", ...((options.headers as any) ?? {}) };
   const token = getToken();
-  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const account = ["/api/auth/login", "/api/auth/register"].includes(path.split("?")[0]);
+  if (token && !account) headers["Authorization"] = `Bearer ${token}`;
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  if (res.status === 401 && !account) {
+    if (token === getToken()) {
+      setToken(null);
+      window.dispatchEvent(new Event("app:sign-in-required"));
+    }
+    throw new ApiError(401, "Please sign in to continue.");
+  }
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -341,6 +365,7 @@ export const api = {
 
 def generate_auth_context_tsx() -> str:
     return """import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api, getToken, setToken } from "../api/client";
 
 interface AuthUser {
@@ -364,16 +389,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
+  const navigate = useNavigate();
   useEffect(() => {
-    if (!getToken()) {
+    const expire = () => {
+      setUser(null);
+      setLoading(false);
+      navigate("/login", { replace: true });
+    };
+    const sync = (e: StorageEvent) => {
+      if (e.key === "app_token" || e.key === null) {
+        if (!getToken()) expire();
+        else window.location.reload();
+      }
+    };
+    window.addEventListener("app:sign-in-required", expire);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener("app:sign-in-required", expire);
+      window.removeEventListener("storage", sync);
+    };
+  }, [navigate]);
+
+  useEffect(() => {
+    const token = getToken();
+    if (!token) {
       setLoading(false);
       return;
     }
-    api
-      .me()
-      .then((u) => setUser(u))
-      .catch(() => setToken(null))
-      .finally(() => setLoading(false));
+    let active = true;
+    api.me()
+      .then(u => { if (active && token === getToken()) setUser(u); })
+      .catch(() => { if (active && token === getToken()) setUser(null); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, []);
 
   const login = useCallback(async (email: string, password: string) => {
@@ -789,7 +837,7 @@ export default function Dashboard() {{
           {{loading ? (
             <Spinner />
           ) : (recent[e.plural] ?? []).length === 0 ? (
-            <EmptyState title={{`No {{e.label.toLowerCase()}}s yet`}} />
+            <EmptyState title={{`No ${{e.label.toLowerCase()}}s yet`}} />
           ) : (
             <div className="divide-y divide-slate-100">
               {{(recent[e.plural] ?? []).map((row, idx) => (
@@ -1270,7 +1318,7 @@ export default function NotFound() {
 
 
 def generate_frontend_files(
-    entities: list[dict], app_name: str, tagline: str = "", theme: dict | None = None
+    entities: list[dict], app_name: str, tagline: str = "", theme: dict | None = None, *, ui=None
 ) -> dict[str, str]:
     """Generate the complete React 18 + Vite + TypeScript + Tailwind application."""
     entities = normalize_entities(entities)
@@ -1284,7 +1332,7 @@ def generate_frontend_files(
         "frontend/tailwind.config.js": generate_tailwind_config(),
         "frontend/postcss.config.js": generate_postcss_config(),
         "frontend/index.html": generate_index_html(app_name),
-        "frontend/src/main.tsx": generate_main_tsx(),
+        "frontend/src/main.tsx": generate_main_tsx(ui),
         "frontend/src/index.css": generate_index_css(theme),
         "frontend/src/config.ts": generate_config_ts(),
         "frontend/src/entities.ts": generate_types_ts(entities),

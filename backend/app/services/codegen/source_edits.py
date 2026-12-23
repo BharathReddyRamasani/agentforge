@@ -2,6 +2,8 @@
 
 import ast
 import difflib
+import io
+import tokenize
 import re
 from pathlib import PurePosixPath
 
@@ -123,8 +125,46 @@ def _is_complete_module(suffix: str, text: str) -> bool:
     return len(stripped) >= 20
 
 
+def checked_python(source, filename):
+    """Close one unambiguous inline expression. Never execute candidate code."""
+    try:
+        tree = ast.parse(source, filename=filename)
+        compile(tree, filename, "exec", dont_inherit=True)
+        return source, tree
+    except SyntaxError as exc:
+        failure = ValueError(f"{filename}:{exc.lineno}:{exc.offset}: {exc.msg}")
+        if "was never closed" not in exc.msg or not exc.lineno or not exc.offset:
+            raise failure from exc
+        lines = source.splitlines(keepends=True)
+        line = lines[exc.lineno - 1]
+        closing = {"{": "}", "[": "]", "(": ")"}.get(line[exc.offset - 1:exc.offset])
+        if not closing:
+            raise failure from exc
+        # Only consider the end of the reported line, before any actual comment.
+        end = len(line.rstrip())
+        try:
+            for token in tokenize.generate_tokens(io.StringIO(line).readline):
+                if token.type == tokenize.COMMENT:
+                    end = len(line[:token.start[1]].rstrip())
+        except tokenize.TokenError:
+            pass  # An unmatched opener causes EOF in a multi-line statement.
+        except SyntaxError:
+            raise failure from exc
+        if end <= exc.offset or line[end-1] in ",:([{":
+            raise failure from exc
+        lines[exc.lineno - 1] = line[:end] + closing + line[end:]
+        candidate = "".join(lines)
+        try:
+            tree = ast.parse(candidate, filename=filename)
+            compile(tree, filename, "exec", dont_inherit=True)
+        except SyntaxError:
+            raise failure from exc
+        return candidate, tree
+
+
 def apply_edits(scaffold, edits, folder):
     files = dict(scaffold)
+    touched = set()
     for edit in edits:
         path = PurePosixPath(edit.path)
         if (not path.is_relative_to(folder) or ".." in path.parts or "\\" in edit.path
@@ -151,8 +191,20 @@ def apply_edits(scaffold, edits, folder):
             raise ValueError(f"Empty source edit in {name}")
         if updated == existing:
             continue
+        files[name] = updated
+        touched.add(name)
+    # Edits to the same module may be individually incomplete.
+    for name in sorted(touched):
+        updated = files[name]
+        path = PurePosixPath(name)
+        if name in {"frontend/src/main.tsx", "frontend/src/context/AuthContext.tsx", "frontend/src/api/client.ts"}:
+            raise ValueError(f"{name} is platform-owned. Put domain logic in a separate module using apiFetch.")
+        if name in {"frontend/src/pages/Register.tsx", "frontend/src/pages/Login.tsx"}:
+            action = "register" if name.endswith("/Register.tsx") else "login"
+            if "useAuth(" not in updated or not re.search(r"\bawait\s+" + action + r"\s*\(", updated):
+                raise ValueError(f"{name} is reserved for account {action}. Move business forms to protected resource routes.")
         if path.suffix == ".py":
-            tree = ast.parse(updated, filename=name)
+            updated, tree = checked_python(updated, name)
             _check_duplicate_fastapi_routes(tree, name)
         if path.suffix == ".tsx":
             _check_duplicate_chrome_testids(updated, name)

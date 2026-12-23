@@ -121,8 +121,14 @@ def verify_application_journeys(root: Path, journeys: list[dict]) -> str:
     if "index.html" not in assets:
         raise ValueError("Missing compiled application")
     payload.update(assets=assets, journeys=journeys)
+    def verify():
+        report = run_isolated("application_journeys", payload, timeout=180)
+        if "Account and session checks passed" not in report.splitlines():
+            raise SandboxUnavailable("Missing account checks. Rebuild the AgentForge sandbox image version 5.")
+        return report
+
     try:
-        return run_isolated("application_journeys", payload, timeout=180)
+        return verify()
     except SandboxUnavailable:
         raise
     except RuntimeError as exc:
@@ -132,5 +138,5 @@ def verify_application_journeys(root: Path, journeys: list[dict]) -> str:
         if "AssertionError" in text or not any(marker in text for marker in
                 ("TimeoutError", "Timeout ", "API did not become ready", "exceeded its time limit")):
             raise
-        report = run_isolated("application_journeys", payload, timeout=180)
+        report = verify()
         return "Initial browser deadline exceeded. Passed on a fresh isolated replay.\n" + report

@@ -127,7 +127,7 @@ def test_journey_retry_only_for_deadlines(monkeypatch, tmp_path, failure, replay
         attempts.append(args)
         if len(attempts) == 1:
             raise RuntimeError(failure)
-        return "verified"
+        return "Account and session checks passed\nverified"
     monkeypatch.setattr(isolated, "run_isolated", run)
     if replay:
         assert "replay" in isolated.verify_application_journeys(tmp_path, [dict(name="x")])
@@ -160,3 +160,96 @@ def test_generated_auth_roundtrip(monkeypatch):
     stored = generated["hash_password"](password)
     assert generated["verify_password"](password, stored)
     assert not generated["verify_password"](password + "b", stored)
+
+def _contract_fixture(project):
+    from app.services.codegen.database_sql import generate_database_files
+    entities = [{"name": "OrderItem", "table": "order_items",
+                 "fields": [{"name": "label"}, {"name": "owner_id", "type": "integer"}]},
+                {"name": "ShipmentLine", "table": "shipment_lines", "fields": [{"name": "code"}]}]
+    files = {**generate_backend_files(entities, "Example"), **generate_frontend_files(entities, "Example"),
+             **generate_database_files(entities, "Example")}
+    fs = workspace.workspace_fs(project["id"])
+    for path, content in files.items():
+        fs.write_file("application/" + path, content)
+    return fs, dict(entities=entities, scaffold=files,
+                    source_files={k: v for k, v in files.items() if k.startswith(("backend/", "frontend/"))
+                                  and not k.endswith(".txt")})
+
+
+def test_server_owned_compound_entities_do_not_need_inference(project):
+    from types import SimpleNamespace
+    fs, payload = _contract_fixture(project)
+    agent = IntegrationAgent(provider=SimpleNamespace(name="free_pool"))
+    assert "class OrderItemCreate(" in payload["source_files"]["backend/schemas.py"]
+    assert "owner_id" not in payload["source_files"]["backend/schemas.py"]
+    assert "owner_id" not in payload["source_files"]["frontend/src/entities.ts"]
+    result, usage = agent._execute(None, SimpleNamespace(**project), None, payload)
+    assert usage["tokens"] == 0
+    assert result.api_connectivity == result.data_flow == result.auth_flow == "pass"
+    assert any("POST /api/order_items constructs OrderItem with owner_id=user_id" in c.detail for c in result.checks)
+
+
+@pytest.mark.parametrize("path,old,new,reason", [
+    ("backend/schemas.py", "class OrderItemCreate(BaseModel):",
+     "class OrderItemCreate(BaseModel):\n    owner_id: int", "requires client ownership"),
+    ("backend/main.py", "OrderItem(owner_id=user_id", "OrderItem(owner_id=payload.owner_id", "request body"),
+    ("frontend/src/entities.ts", '"plural": "order_items"', '"plural": "shipment_lines"', "expected /api/order_items"),
+    ("backend/main.py", '@app.get("/api/order_items/{item_id}")', '@app.get("/api/broken/{item_id}")', "Missing backend route GET /api/order_items/{}"),
+])
+def test_real_contract_breaks_fail_before_inference(project, path, old, new, reason):
+    from types import SimpleNamespace
+    fs, payload = _contract_fixture(project)
+    assert old in payload["source_files"][path]
+    payload["source_files"][path] = payload["source_files"][path].replace(old, new)
+    fs.write_file("application/" + path, payload["source_files"][path])
+    result, usage = IntegrationAgent(provider=SimpleNamespace(name="free_pool"))._execute(
+        None, SimpleNamespace(**project), None, payload)
+    assert any(c.status == "fail" and reason in c.detail for c in result.checks)
+    assert usage["tokens"] == 0
+
+
+def test_custom_review_receives_facts_and_can_still_block_delivery(project):
+    from types import SimpleNamespace
+    from app.schemas.engineering import IntegrationResult
+    fs, payload = _contract_fixture(project)
+    payload["source_files"]["frontend/src/Extra.ts"] = 'fetch("/api/missing")'
+
+    def review(system, prompt, *args, **kwargs):
+        data = prompt["input"]
+        assert "scaffold" not in data
+        assert data["contract_evidence"][0]["owner_binding"] == "owner_id=user_id from Depends(require_auth)"
+        assert data["contract_evidence"][0]["declared_body_fields"] == ["label"]
+        assert data["contract_evidence"][0]["collection"] == "/api/order_items"
+        assert "frontend/src/Extra.ts" in data["source_files"]
+        return IntegrationResult(api_connectivity="fail", data_flow="pass", auth_flow="pass",
+                                 checks=[dict(area="Custom endpoint", status="fail", detail="/api/missing")]), {}
+
+    provider = SimpleNamespace(name="free_pool", complete_json=review)
+    result, _ = IntegrationAgent(provider=provider)._execute(None, SimpleNamespace(**project), None, payload)
+    assert result.api_connectivity == "fail"
+    assert result.checks[0].detail == "/api/missing"
+
+
+def test_compound_entities_reject_ownership_spoofing_in_sandbox(project):
+    from app.services.codegen.tests_gen import generate_tests_files
+    from app.tools.testing import run_pytest_tests
+
+    fs, payload = _contract_fixture(project)
+    for path, source in generate_tests_files(payload["entities"], "Example").items():
+        fs.write_file("application/" + path, source)
+    root = workspace.application_dir(project["id"])
+    suite = run_pytest_tests(str(root / "tests"), str(root))
+    assert suite.status == "passed", suite.output
+    assert suite.passed >= 10
+
+
+def test_snake_case_foreign_key_targets_explicit_compound_table():
+    from app.services.codegen.database_sql import generate_database_files
+    from app.services.codegen.entities import normalize_entities
+    entities = [{"name": "PricePlan", "table": "price_plans", "fields": [("title", "string")]},
+                {"name": "Line", "fields": [("price_plan_id", "integer")]}]
+    first = normalize_entities(entities)
+    assert normalize_entities(first) == first
+    files = generate_database_files(entities, "Example")
+    assert "ForeignKey('price_plans.id')" in files["backend/models.py"]
+    assert "FOREIGN KEY (price_plan_id) REFERENCES price_plans(id)" in files["database/schema.sql"]

@@ -645,7 +645,8 @@ def normalize_entities(entities: list[dict]) -> list[dict]:
     def _normalize_name(raw: str) -> tuple[str, str]:
         s = raw.strip()
         parts = re.split(r'[_ \-]+', s)
-        pascal = "".join(p.capitalize() for p in parts if p)
+        # Preserve internal capitals across repeated normalization of model names.
+        pascal = "".join(p.capitalize() if p.isupper() else p[0].upper() + p[1:] for p in parts if p)
         if pascal.lower() in ("user", "users"):
             return "User", "users"
         if pascal.endswith("ies") and len(pascal) > 4:
@@ -724,9 +725,9 @@ def normalize_entities(entities: list[dict]) -> list[dict]:
         identifiers = [entity["name"], entity["table"]] + [name for name, _ in entity["fields"]]
         if any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) or keyword.iskeyword(name) for name in identifiers):
             raise ValueError("Schema contains an invalid code identifier")
-        if entity["name"] in names or entity["table"] in tables:
+        if entity["name"].lower() in names or entity["table"] in tables:
             raise ValueError("Entity and table names must be unique")
-        names.add(entity["name"])
+        names.add(entity["name"].lower())
         tables.add(entity["table"])
         entity["fields"] = [(field, typ) for field, typ in entity["fields"] if field != "owner_id"]
     return normalized

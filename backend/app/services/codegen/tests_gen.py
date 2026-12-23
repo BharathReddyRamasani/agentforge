@@ -111,7 +111,19 @@ def test_{plural}_belongs_to_its_creator(client, auth_headers):
     token = client.post("/api/auth/login", json=credentials).json()["access_token"]
     other = {{"Authorization": "Bearer " + token}}
     payload = {{{payload_str}}}
-    item_id = client.post("/api/{plural}", json=payload, headers=auth_headers).json()["id"]
+    from database import SessionLocal
+    from models import {name} as Entity
+    creator = client.get("/api/auth/me", headers=auth_headers).json()["id"]
+    other_id = client.get("/api/auth/me", headers=other).json()["id"]
+    assert creator != other_id
+    # A server may reject an unexpected ownership field or ignore it.
+    response = client.post("/api/{plural}", json={{**payload, "owner_id": other_id}}, headers=auth_headers)
+    if response.status_code in (400, 403, 422):
+        response = client.post("/api/{plural}", json=payload, headers=auth_headers)
+    assert response.status_code == 201, response.text
+    item_id = response.json()["id"]
+    with SessionLocal() as db:
+        assert db.get(Entity, item_id).owner_id == creator
     path = f"/api/{plural}/{{item_id}}"
 {read_isolation}
     assert client.put(path, json=payload, headers=other).status_code in (403, 404)
@@ -163,6 +175,11 @@ def test_register_login_me(client):
 def test_unauthorized_access_blocked(client):
     resp = client.get("/api/auth/me")
     assert resp.status_code == 401
+    assert resp.json()["detail"] == "Authentication required"
+    for invalid in ("Bearer invalid", "Basic invalid"):
+        denied = client.get("/api/auth/me", headers={{"Authorization": invalid}})
+        assert denied.status_code == 401
+        assert denied.json()["detail"] == "Invalid or expired token"
 
 
 def test_invalid_login_rejected(client):

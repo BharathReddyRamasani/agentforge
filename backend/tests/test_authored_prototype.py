@@ -109,29 +109,23 @@ def test_compiled_application_journey_uses_authenticated_api(tmp_path):
     app_name = "Inventory"
     entities = [{"name": "Book", "table": "books", "fields": [{"name": "title", "type": "string"}]}]
     files = {**generate_database_files(entities, app_name), **generate_backend_files(entities, app_name)}
-    files["frontend/dist/index.html"] = """<!doctype html><title>Books</title>
-    <input data-testid="title" id="title"><button data-testid="save" id="save">Save</button>
-    <output data-testid="receipt" id="receipt"></output><script>
-    const headers = {'Authorization':'Bearer '+localStorage.getItem('app_token'),'Content-Type':'application/json'};
-    async function loadBooks() {
-        const list = await fetch('/api/books',{headers}).then(r=>r.json());
-        receipt.textContent = list.map(book=>book.title).join(', ');
-    }
-    loadBooks();
-    save.onclick = async () => {
-        const response = await fetch('/api/books', {method:'POST',headers,body:JSON.stringify({title:document.querySelector('input').value})});
-        if (!response.ok) throw Error('Creation failed '+response.status);
-        await loadBooks();
-    };</script>"""
+    from app.services.codegen.react_app import generate_frontend_files
+    from app.tools.frontend_build import build_frontend
+    files.update(generate_frontend_files(entities, app_name))
     for name, content in files.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
+    build = build_frontend(tmp_path)
+    assert build.ok, build.output
     journey = {"name": "Save and reread a book", "persists_record": True,
-               "after_reload": [{"action": "expect", "target": "receipt", "value": "Invisible Cities"}], "steps": [
-        {"action": "fill", "target": "title", "value": "Invisible Cities"},
-        {"action": "click", "target": "save"},
-        {"action": "expect", "target": "receipt", "value": "Invisible Cities"}]}
+               "after_reload": [{"action": "click", "target": "af-entity-book"},
+                                {"action": "expect", "target": "af-rows", "value": "Invisible Cities"}], "steps": [
+        {"action": "click", "target": "af-entity-book"},
+        {"action": "click", "target": "af-create"},
+        {"action": "fill", "target": "af-field-title", "value": "Invisible Cities"},
+        {"action": "click", "target": "af-save"},
+        {"action": "expect", "target": "af-rows", "value": "Invisible Cities"}]}
     assert journey["name"] in verify_application_journeys(tmp_path, [journey])
 
 def test_exported_cpu_ml_dependencies_and_isolated_training():

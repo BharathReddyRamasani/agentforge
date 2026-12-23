@@ -17,15 +17,17 @@ from app.agents.llm.resilience import circuits, retry_after
 from app.agents.llm.base import LLMAPIError, LLMModelUnavailableError, LLMTimeoutError, normalize_http_error
 
 
+job_charge = ContextVar("job_charge", default=None)
 pool_call = ContextVar("pool_call", default=False)
 pool_slots = ContextVar("pool_slots", default=1)
+local_elapsed = ContextVar("local_elapsed", default=0.0)
 pool_deadline = ContextVar("pool_deadline", default=None)
 
 
-async def _bounded_post(url, headers, payload, timeout, deadline):
+async def _bounded_post(url, headers, payload, timeout, deadline, *, trust_env=True):
     """Cancel the entire exchange even when the server keeps sending partial data."""
     async def exchange():
-        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=min(10.0, timeout))) as client:
+        async with httpx.AsyncClient(trust_env=trust_env, timeout=httpx.Timeout(timeout, connect=min(10.0, timeout))) as client:
             return await client.post(url, headers=headers, json=payload)
 
     from app.orchestrator.cancellation import active, check
@@ -83,7 +85,8 @@ def post_json(
                                               model=model, details={"attempts": 0, "budget_exhausted": True})
                     # Leave time for both backups within the shared deadline.
                     timeout = min(timeout, remaining / pool_slots.get())
-                reserve(provider, model, url, headers, payload)
+                reserve(provider, model, url, headers, payload,
+                        charge=job_charge.get() if pool_call.get() else None)
                 limits = httpx.Timeout(timeout, connect=min(10.0, timeout)) if pool_call.get() else timeout
                 if client is None:
                     resp = asyncio.run(_bounded_post(url, headers, payload, timeout, deadline or time.monotonic() + timeout))
@@ -115,7 +118,7 @@ def post_json(
                     if pool_call.get() and resp.status_code in (429, 503):
                         from app.agents.llm.free import pause_model
                         delay = max(err.details["retry_after"], 60 if resp.status_code == 429 else 30)
-                        if provider == "sandbase" and resp.status_code == 429:
+                        if provider in {"sandbase", "cloudflare"} and resp.status_code == 429:
                             from app.agents.llm.free import window
                             window(provider, block=time.time() + delay)
                         else:

@@ -76,7 +76,14 @@ INTEGRATION_PROMPT = """You are the Integration & QA Lead Agent of AgentForge.
 ROLE: Validate and ensure seamless, contract-level integration between the frontend SPA, backend REST API, and database.
 
 RESPONSIBILITIES:
-- Validate API endpoint alignment: every frontend API call in `api.ts` must map to a registered FastAPI backend route.
+- Trace calls from the actual frontend/src/api/client.ts and custom pages to FastAPI methods and paths.
+- Read contract_evidence first. ENTITIES.plural selects the collection path. SQLAlchemy __tablename__ maps
+  a Python class to its table. They need not have the same spelling or casing. Check actual references.
+- The authenticated user owns new rows. When Depends(require_auth) supplies user_id and the handler assigns
+  owner_id=user_id, omission of owner_id from forms and Create schemas is correct. Never ask clients to set it.
+- Inspect custom handlers and calls for concrete conflicting paths, payloads or authorization logic.
+  Cite the exact source paths and conflicting expressions for each failure. Never fail on conjecture,
+  cosmetic naming differences, or missing client inputs for server-generated fields.
 - Validate authentication contracts: token acquisition (`/api/auth/login`), storage (`localStorage`), and header attachment (`Authorization: Bearer <token>`).
 - Validate data serialization: field names, types, and required constraints between React forms, Pydantic schemas, and SQLAlchemy models.
 - Identify any contract mismatches or broken links and detail remediation.
@@ -103,14 +110,18 @@ Never register a second FastAPI route with the same HTTP method and path paramet
 Shared catalog resources browsed across users (listings, products, books, courses, categories, doctors — especially any seeded in seed_summary) MUST remove `filter_by(owner_id=user_id)` on GET /api/{plural} and GET /api/{plural}/{item_id} so newly registered users see seeded rows instead of empty [], while strictly keeping PUT/DELETE restricted to owner/Admin (403 or 404). Private resources (messages, favorites, carts, orders, bookings, notifications) must restrict GET/PUT/DELETE to the owner/participant."""
 FRONTEND_PROMPT += SOURCE_EDIT_CONTRACT + """ Limit edits to frontend/src. Implement the approved screens, actions and navigation.
 Inspect backend_routes and backend_schemas carefully and match the EXACT query parameter names (e.g. search vs keyword), JSON payload fields, and API endpoint paths implemented in backend/main.py.
-If has_anonymous_journeys is true, DO NOT wrap `/` in `<Protected>` in `App.tsx` — render `<Layout />` and public home/browsing routes directly at `/` (keeping write routes or account pages protected), and provide a single Login link cleanly.
+Follow engineering_contract.ui.entries per journey. Only intentional public screens may be anonymous.
+Preserve protected routes and server authorization. Never remove authentication just to expose a control.
+Use approved_controls JSX as starter elements, wiring handlers to live state and APIs. Keep each id unique.
 NEVER repeat the same `data-testid` literal in both sidebar `<nav>` and `<header>` inside `Layout.tsx` (every control must have at most ONE visible occurrence so strict locators resolve unambiguously).
 If an approved journey expects specific status/badge wording (such as `'Buyer Dashboard'` on `user-profile-badge` or `'1 listing found'`), render that exact wording cleanly.
-Reuse pre-existing scaffold files listed in existing_scaffold_files (ui.tsx primitives, AuthContext.tsx useAuth/AuthProvider, Register.tsx, NotFound.tsx) instead of rewriting boilerplate from scratch — focus edits cleanly on App.tsx, Layout.tsx, api/client.ts, Login.tsx, Dashboard.tsx, and domain-specific pages."""
+Reuse pre-existing scaffold files listed in existing_scaffold_files (ui.tsx primitives, AuthContext.tsx useAuth/AuthProvider, Register.tsx, NotFound.tsx) instead of rewriting boilerplate from scratch — focus edits on App.tsx, Layout.tsx, Dashboard.tsx and domain-specific pages.
+The platform owns main.tsx, AuthContext.tsx, api/client.ts and the account routes /login and /register.
+Never replace Login.tsx or Register.tsx with business forms. Use a dedicated resource page and protected resource route for domain registration. Use apiFetch from api/client for all API calls, including writes. Only approved anonymous paths may be public."""
 
 FRONTEND_PROMPT += """ Preserve every data-testid and visible behavior in approved_prototype.journeys.
-The approved journeys are replayed on the compiled application after authentication. Use backend APIs for
-durable records and implement the approved domain computations. Wire the journey entry point to `/` — replace `<Route index element={<Dashboard />} />` in `App.tsx` with the domain view rendering the first `data-testid` controls directly on `/`, matching exact seeded names/values from `seed_summary`."""
+Each journey starts at its start_path with its own session. Mount the first control there.
+Use real backend APIs for durable records and implement actual computations. Do not hardcode test results."""
 
 BACKEND_PROMPT += """ For numerical and CPU ML workloads the offline environment includes NumPy
 and scikit-learn. Implement the actual fit, transform, evaluate or predict operation required by the

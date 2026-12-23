@@ -58,6 +58,24 @@ class OpenAICompatibleLLMProvider(BaseLLMProvider):
         return text
 
 
+class CloudflareProvider(OpenAICompatibleLLMProvider):
+    name = "cloudflare"
+
+    def __init__(self, model, transport=None):
+        from app.agents.llm.free import endpoint, permitted
+
+        BaseLLMProvider.__init__(self)
+        if not permitted((self.name, model)) or not settings.cloudflare_api_token:
+            raise LLMAuthError("Workers AI free account and token required", provider=self.name)
+        self.api_key = settings.cloudflare_api_token
+        self.model = model
+        self.base_url = endpoint(self.name)
+        self.capability = resolve_capability(self.name, model)
+        self.supports_structured_output = False
+        self.supports_streaming = False
+        self._transport = transport
+
+
 class GroqProvider(OpenAICompatibleLLMProvider):
     name = "groq"
 

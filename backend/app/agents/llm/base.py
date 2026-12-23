@@ -275,19 +275,9 @@ class BaseLLMProvider(ABC):
         from app.agents.llm.http import pool_call
         timeout = None
         if pool_call.get():
-            # Small structured results should fail over sooner than application source.
-            small_preview = task_name == "design_prototype_journeys" or preview_script
-            limit = 45 if small_preview else (90 if output_limit >= 16384 else 60)
-            if preview_script and len(payload.get("input", {}).get("journeys", [])) >= 3:
-                limit = 90  # The transport still reserves time for other routes.
-            if len(prompt) > 24000 and task_name in {
-                "diagnose_failure", "design_backend", "design_frontend", "generate_tests",
-                "implement_working_prototype", "design_prototype_journeys",
-            }:
-                limit = 120
-            if task_name == "analyze_requirement":
-                limit = 35
-            timeout = min(settings.llm_timeout, limit)
+            from app.agents.llm.policy import policy
+            count = len(payload.get("input", {}).get("journeys", []) or [])
+            timeout = policy(task_name, len(prompt.encode()), count).attempt
         compact = ("The response ended prematurely. Regenerate the entire object from scratch. "
                    "Use compact JSON, shorten prose and omit empty optional fields. "
                    "Preserve every requirement and all required fields. Do not continue a fragment.")

@@ -42,7 +42,7 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: |
           docker pull postgres:16-alpine
-          docker build -t agentforge-runtime:3 docker/sandbox
+          docker build -t agentforge-runtime:5 docker/sandbox
           docker build -t agentforge-opencode:2.5.1 docker/opencode
       - run: python -m pytest -q --tb=short --junitxml=report.xml
         working-directory: backend

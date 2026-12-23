@@ -14,6 +14,10 @@ os.environ["DATABASE_URL"] = f"sqlite:///{(TMP / 'test.db').as_posix()}"
 os.environ["REDIS_URL"] = "fakeredis://"
 os.environ["LLM_PROVIDER"] = "mock"
 os.environ["LLM_FREE_ONLY"] = "false"
+os.environ["FREE_CLOUDFLARE"] = "false"
+os.environ["CLOUDFLARE_API_TOKEN"] = ""
+os.environ["OLLAMA_REPAIR"] = "false"
+os.environ["OLLAMA_HYBRID"] = "false"
 os.environ["OPENCODE_ENABLED"] = "false"
 os.environ["LLM_PRIMARY_PROVIDER"] = "mock"
 os.environ["LLM_FALLBACK_PROVIDER"] = ""   # disable live fallback in tests — mock handles all tasks
@@ -54,9 +58,16 @@ def client():
 
 
 @pytest.fixture(autouse=True)
-def clean_db():
+def clean_db(monkeypatch):
+    from collections import defaultdict
+    from app.api import deps
+    from app.workers import queue
     from app.agents.llm.resilience import circuits
     from app.agents.llm.free import _health
+    # SQL resets reuse user IDs and TestClient uses the same IP across cases.
+    # Scope the auth counters and in-memory Redis to the same test as the DB.
+    monkeypatch.setattr(deps, "_rate_buckets", defaultdict(list))
+    monkeypatch.setattr(queue, "_redis_client", None)
     _health.clear()
     circuits.states.clear()
     reset_db()

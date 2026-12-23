@@ -106,6 +106,8 @@ class PrototypeJourney(BaseModel):
     name: str = Field(min_length=1)
     criteria: list[int] = Field(min_length=1)
     steps: list[JourneyStep] = Field(min_length=2, max_length=30)
+    start_path: str = Field(default="/", max_length=160, pattern=r"^/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*$")
+    prerequisites: list[str] = Field(default_factory=list, max_length=12)
     session: Literal["authenticated", "anonymous"] = "authenticated"
     persists_record: bool = False
     after_reload: list[JourneyStep] = Field(default_factory=list, max_length=20)
@@ -177,4 +179,5 @@ class WorkingPrototype(PrototypeSpec):
     journeys: list[PrototypeJourney]
     acceptance_criteria: list[str]
     source: PrototypeSource
+    interaction_contract: dict = Field(default_factory=dict)
     html_sha256: str = Field(default="", pattern=r"^(?:[a-f0-9]{64})?$")

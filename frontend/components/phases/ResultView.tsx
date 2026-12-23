@@ -124,7 +124,7 @@ export function ResultView({ projectId }: { projectId: number }) {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-4 py-3">
               <div>
               <h3 className="text-sm font-bold text-slate-800">Application preview</h3>
-                <p className="text-xs text-slate-500">Runs the generated API and frontend with a temporary database. Use sample credentials.</p>
+                <p className="text-xs text-slate-500">Tabs share temporary data. Use a sample account inside the app. Reopen within 15 minutes of closing the last tab.</p>
               </div>
 
               <div className="flex items-center gap-2">
@@ -166,12 +166,13 @@ export function ResultView({ projectId }: { projectId: number }) {
               >
                 <iframe
                   title="Generated application preview"
+                  referrerPolicy="no-referrer"
                   src={previewUrl}
                   sandbox="allow-scripts allow-forms allow-same-origin"
                   className="h-[560px] w-full bg-white"
                 />
               </div>
-            </div> : <p className="p-5 text-sm text-slate-400">Open the live sandbox in a new tab. Each tab starts a fresh database and ends after 15 minutes. The downloaded project runs independently.</p>}
+            </div> : <p className="p-5 text-sm text-slate-400">Open the live sandbox in a new tab. Tabs share the same temporary database for up to two hours. The downloaded project runs independently.</p>}
           </div>
 
         </div>

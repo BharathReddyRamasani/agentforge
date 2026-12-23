@@ -39,7 +39,7 @@ source .venv/bin/activate
 python -m pip install -r backend/requirements.txt
 npm ci --prefix frontend
 docker info
-docker build -t agentforge-runtime:3 docker/sandbox
+docker build -t agentforge-runtime:5 docker/sandbox
 ```
 
 ## 2. Run AgentForge
@@ -102,7 +102,7 @@ On Linux with missing browser libraries, use `python -m playwright install --wit
 | Symptom | Action |
 | --- | --- |
 | Port already in use | Stop the previous launcher or free ports 3000 and 8000. |
-| Docker daemon or image unavailable | Start the Linux container engine, run `docker info` and rebuild `agentforge-runtime:3`. |
+| Docker daemon or image unavailable | Start the Linux container engine, run `docker info` and rebuild `agentforge-runtime:5`. |
 | Missing frontend build or wrong API address | Run `npm ci --prefix frontend` and repeat the smoke check with `--build`. |
 | Brief unsupported locally | Try the example above or switch to live mode for custom functionality. |
 | Provider rate limit | Respect the reported retry interval. Changing a local request limit cannot increase the vendor quota. |
@@ -219,9 +219,21 @@ move to another eligible route.
 | `PROVIDER_COOLDOWN_SECONDS` | 30 | Minimum circuit cooldown after exhausted transient errors |
 | `PROVIDER_RECOVERY_SECONDS` | 30 | Initial delay before retrying a task, doubled with jitter |
 | `PROVIDER_RECOVERY_ATTEMPTS` | 3 | Shared recovery budget per job, zero disables delayed retries |
+| `FREE_JOB_INITIAL_REQUESTS` | 60 | Initial native free requests per engineering job |
+| `FREE_REPAIR_INITIAL_REQUESTS` | 15 | Initial repair requests included in the total |
+| `FREE_JOB_MAX_REQUESTS` | 120 | Hard ceiling for native requests, including retries |
+| `FREE_REPAIR_MAX_REQUESTS` | 30 | Hard ceiling for repairs within the total |
 
-The worker respects Retry-After. A requested wait above five minutes ends automatic
-recovery for that job. GET `/api/projects/{id}/workflow` includes `provider_wait` with
+The project page shows current usage, allowances, ceilings, extensions and saved designs for the latest job that used native free inference. A local quota rejection consumes no request. Attempts dispatched to a provider count even on timeout. Other job types retain ceilings of 48 total and 10 repairs. Existing lower maximum overrides take precedence. To enable the new defaults on installations that copied the old sample, review the two maximum settings in `.env` and restart the API and workers.
+
+See [inference routing and recovery](INFERENCE_RELIABILITY.md) for per-stage deadlines, checkpoint behavior, aggregate reporting and optional local repair.
+
+The worker respects Retry-After. A released job can wait up to 24 hours. A job
+holding a worker can wait up to five minutes per recovery. Longer waits end
+automatic recovery. See [automatic recovery](AUTOMATIC_RECOVERY.md) and the
+[shared application specification](SHARED_APPLICATION_PLAN.md). On upgrade, set any
+existing `SANDBOX_IMAGE` override to `agentforge-runtime:5`, rebuild the image and
+restart the API and workers before processing jobs. GET `/api/projects/{id}/workflow` includes `provider_wait` with
 a Unix timestamp in seconds, attempt and limit. The existing cancel endpoint interrupts
 a pending wait. Workers must run continuously to pick up due jobs.
 
@@ -244,3 +256,18 @@ Next.js frontend          ──REST/SSE──▶ FastAPI backend (:8000)
                                             ├─ Redis (job queue + events; auto fallback)
                                             └─ Worker (thread locally / service in compose)
 ```
+
+### Full application preview
+
+Open a completed application's Results view or use Open in New Tab. Register a sample account inside the generated application if it requires authentication. AgentForge account credentials are separate.
+
+The API process shares one offline Docker runtime per owner, AgentForge login, project and build. Refreshing or opening another tab can restore the generated sign-in and saved records. Unsaved forms and the current screen can reset. An interrupted write is never automatically replayed. Check its result before submitting again.
+
+The temporary runtime allows six attached tabs, up to 10,000 application requests and two hours of lifetime. Closing the final tab starts a 15-minute grace period. Opening more previews under capacity pressure may retire your own detached runtime sooner. Each API process allows four runtimes and at most two per owner. A rebuild, change of login or server restart can require a new sandbox. Use sticky routing to a single API process for preview continuity. Durable deployments require a separately deployed app and database.
+
+To exercise the actual Docker and Chrome bridge with a disposable app, run from backend with Chrome, Playwright and the version 4 Docker image installed.
+
+~~~powershell
+$env:AF_BROWSER_TEST = "1"
+python -m pytest -q tests/test_preview_continuity.py tests/test_conference.py tests/test_preview.py
+~~~

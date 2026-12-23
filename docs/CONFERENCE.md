@@ -11,7 +11,7 @@ Use Python 3.11, Node 22, Docker with Linux containers and a modern browser. Fro
 ```powershell
 python -m pip install -r backend/requirements.txt
 npm ci --prefix frontend
-docker build -t agentforge-runtime:3 docker/sandbox
+docker build -t agentforge-runtime:5 docker/sandbox
 python scripts/conference.py --mode rehearsal --build --smoke
 ```
 
@@ -31,7 +31,7 @@ The live agent pool ranks models by role, recent usage and availability. It pref
 2. Open http://localhost:3000 and register a dedicated demonstration account. Create **Library intake**, keep Auto selected and enter “Track library book arrivals, inventory and member loans.”
 3. Show the analysis and plan. Generate the prototype and navigate its screens. Request “Include a screen showing returned books.” Inspect the change before approving version 2. Reject it if the change is missing.
 4. Show agent history, engine decisions and actual test results. Download the evidence JSON and application ZIP. Compare the archive hash using `Get-FileHash -Algorithm SHA256 <archive.zip>` against latest_engineering.packages.full for the complete bundle or latest_engineering.packages.application for the application-only ZIP.
-5. Open the generated app, register inside it, sign in, create a record and revisit the list. The isolated preview uses temporary data. Refreshing or closing the preview starts a new session. Use the exported PostgreSQL app to demonstrate durable storage.
+5. Open the generated app, register inside it, sign in, create a record and revisit the list. The isolated preview uses temporary data. Reloads and tabs share the same sandbox for the same project, build and AgentForge login. Reopen within 15 minutes after closing the last tab. Sessions end after two hours, 10,000 requests or a server restart. Use sample data only. Use the exported PostgreSQL app to demonstrate durable storage.
 6. If a provider fails, show the failed stage and switch to a previously verified rehearsal if one is available. Identify a recorded run as such. The rehearsal uses scripted model outputs and real workflow orchestration, compilation, sandbox tests and packaging.
 
 ## Verify automatic feedback handling

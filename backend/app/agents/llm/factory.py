@@ -93,10 +93,10 @@ class FreePool(BaseLLMProvider):
         self.primary = candidates[0]
 
     def _run(self, method, *args, **kwargs):
-        from app.agents.llm.base import LLMModelUnavailableError, LLMTimeoutError
+        from app.agents.llm.base import LLMAPIError, LLMModelUnavailableError, LLMTimeoutError
         from app.agents.llm.free import (FLINT, LIGHTNING, avoid_invalid_outputs, pause_degraded_deployment,
-                                         pause_model, rank, record_health, record_invalid_output, select_routes)
-        from app.agents.llm.http import pool_call, pool_deadline, pool_slots
+                                         pause_model, pause_timeout, rank, record_health, record_invalid_output, select_routes)
+        from app.agents.llm.http import local_elapsed, pool_call, pool_deadline, pool_slots
         failures = []
         prior_attempts = 0
         candidates = self.free_candidates
@@ -106,17 +106,22 @@ class FreePool(BaseLLMProvider):
             candidates = sorted(candidates, key=lambda c: (c.name, c.model) != FLINT)
         token = pool_call.set(True)
         slots = pool_slots.set(1)
-        # An operator may tighten this ceiling. Large source tasks get up to
-        # three 90s shares, with unused time carried forward by the transport.
-        budget = min(settings.free_pool_budget_seconds, 270)
+        from app.agents.llm.policy import policy
+        task = args[3] if method == "complete_json" else ""
+        budget = policy(task).total - local_elapsed.get()
         deadline = pool_deadline.set(time.monotonic() + budget)
         try:
-            ordered = rank(candidates)
+            ordered = rank(candidates, task)
             request = args[1].get("input", {}) if method == "complete_json" else {}
             large = False
             if method == "complete_json":
                 import json
-                large = len(json.dumps(args[1], default=str)) > 24000
+                # Conservative byte-based estimate, including the structured response schema.
+                size = len(args[0].encode()) + len(json.dumps(
+                    [args[1], args[2].model_json_schema()], default=str, ensure_ascii=False).encode())
+                large = (size + 3) // 4 > 6000
+                if size > 20000:
+                    ordered = [c for c in ordered if c.name != "groq"] or ordered
             if (method == "complete_json" and args[3] == "implement_working_prototype"
                     and args[2].__name__ == "PreviewBehavior" and len(request.get("journeys", [])) <= 2):
                 # Prefer an eligible fast route for short handlers. Keep the best
@@ -138,6 +143,13 @@ class FreePool(BaseLLMProvider):
             if method == "complete_json":
                 ordered = avoid_invalid_outputs(ordered, args[3])
             ranked = select_routes(ordered, large)
+            if large and method == "complete_json" and args[3] in {
+                "design_prototype_journeys", "implement_working_prototype", "diagnose_failure",
+                "design_frontend", "design_backend", "generate_tests"
+            }:
+                # Prefer a smaller checkpointed retry over a third large request.
+                ranked = ranked[:2]
+                kwargs["max_retries"] = 0
             reserve = any(c.name == "sandbase" for c in ranked)
             if method == "complete_json" and (reserve or len({c.name for c in ranked}) == 3):
                 # Spend the three attempts on separate providers before repeating a bad response.
@@ -147,7 +159,10 @@ class FreePool(BaseLLMProvider):
             if (method == "complete_json" and args[3] == "implement_working_prototype"
                     and args[2].__name__ == "PreviewBehavior" and len(ranked) == 3):
                 kwargs["max_retries"] = 0
+            skipped = set()
             for index, candidate in enumerate(ranked):
+                if candidate.name in skipped:
+                    continue
                 pool_slots.set(len(ranked) - index)
                 # Reserve a fallback call even if the primary needs a correction.
                 if prior_attempts >= 3:
@@ -167,8 +182,16 @@ class FreePool(BaseLLMProvider):
                 try:
                     value = getattr(candidate, method)(*args, **kwargs)
                 except LLMError as exc:
-                    if not any(exc.details.get(k) for k in ("circuit_open", "budget_exhausted")):
-                        record_health(candidate, time.monotonic() - started, True)
+                    if not any(exc.details.get(k) for k in ("circuit_open", "budget_exhausted", "local_quota")):
+                        record_health(candidate, time.monotonic() - started, True, task)
+                    if exc.details.get("local_quota") and exc.details.get("attempts") == 0:
+                        # A local refusal spends no outbound attempt. Replace the
+                        # slot with an independent provider when one is available.
+                        skipped.add(candidate.name)
+                        used = {c.name for c in ranked}
+                        replacement = next((c for c in ordered if c.name not in used), None)
+                        if replacement:
+                            ranked.append(replacement)
                     prior_attempts += int(exc.details.get("attempts", 1))
                     exc.details["attempts"] = prior_attempts
                     if not exc.retryable and not isinstance(exc, (LLMValidationError, LLMModelNotFoundError, LLMContextLengthError)):
@@ -176,9 +199,11 @@ class FreePool(BaseLLMProvider):
                     if method == "complete_json" and isinstance(exc, LLMValidationError):
                         record_invalid_output(candidate, args[3])
                     if isinstance(exc, LLMTimeoutError) and not exc.details.get("budget_exhausted"):
-                        pause_model(candidate.name, candidate.model, settings.free_timeout_cooldown_seconds)
+                        pause_timeout(candidate.name, candidate.model)
                     elif isinstance(exc, LLMModelUnavailableError):
                         pause_degraded_deployment(candidate.name, candidate.model)
+                    elif type(exc) is LLMAPIError and not exc.details.get("circuit_open"):
+                        pause_model(candidate.name, candidate.model, max(30, exc.details.get("retry_after", 0)))
                     elif isinstance(exc, LLMModelNotFoundError):
                         pause_model(candidate.name, candidate.model, 3600)
                     if (method == "complete_json" and isinstance(exc, LLMValidationError)
@@ -217,7 +242,7 @@ class FreePool(BaseLLMProvider):
                     if exc.details.get("budget_exhausted"):
                         break
                     continue
-                record_health(candidate, time.monotonic() - started, False)
+                record_health(candidate, time.monotonic() - started, False, task)
                 usage = dict(value[1] if method == "complete_json" else candidate.last_usage or {})
                 usage.update(provider=candidate.name, model=candidate.model,
                              attempt=prior_attempts + int(usage.get("attempt", 1)))
@@ -279,6 +304,10 @@ def _build_adapter(provider: str, model: str) -> BaseLLMProvider:
         from app.agents.llm.openai_compat import SandBaseProvider
 
         return SandBaseProvider(model=model or None)
+    if provider == "cloudflare":
+        from app.agents.llm.openai_compat import CloudflareProvider
+
+        return CloudflareProvider(model)
     if provider == "groq":
         from app.agents.llm.openai_compat import GroqProvider
 
@@ -305,13 +334,13 @@ def get_llm_provider(agent_name: str | None = None) -> BaseLLMProvider:
         raise LLMError("This operation needs AI. Local-only mode supports private record trackers with named text fields.")
     key = agent_env_key(agent_name)
     if getattr(settings, "llm_free_only", False):
-        from app.agents.llm.free import routes, ENDPOINTS
+        from app.agents.llm.free import routes, endpoint
         from app.agents.llm.base import LLMAuthError
 
         candidates = []
         for name, target in routes(key):
             adapter = _build_adapter(name, target)
-            if adapter.base_url != ENDPOINTS[name]:
+            if adapter.base_url != endpoint(name):
                 raise ValueError("Free-only mode requires the official provider endpoint")
             candidates.append(adapter)
         if not candidates:

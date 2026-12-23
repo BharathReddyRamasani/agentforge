@@ -76,7 +76,7 @@ def run_steps(app, steps):
             )
             raise ValueError(
                 f"Step {index}: {step['action']} target={step['target']!r} "
-                f"expected/input={step.get('value', '')[:100]!r}. "
+                + (f"expected={step.get('value', '')[:100]!r}. " if step["action"] == "expect" else "") +
                 f"Visible targets: {', '.join(visible)[:460]}. Browser: {str(exc)[:220]}"
             ) from None
 

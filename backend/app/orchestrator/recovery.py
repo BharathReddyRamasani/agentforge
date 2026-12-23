@@ -1,4 +1,4 @@
-"""Provider waits are owned by a lease. Never replay an engineering workspace."""
+"""Queue replayable inference under a pinned lease. Keep live patch work in place."""
 import time
 
 from app.agents.llm.base import LLMError
@@ -6,6 +6,7 @@ from app.agents.llm.resilience import recovery_delay
 from app.core.config import settings
 from app.models.project import WorkflowJob, WorkflowState
 from app.orchestrator.events import emit_event
+from app.orchestrator.budget import charge_attempt, reserve_job
 from app.services.opencode.runtime import Cancelled
 
 
@@ -31,7 +32,14 @@ def schedule(db, workflow, job, exc, *, release):
     elif job.kind == "engineering":
         # Different agents and repair iterations have separate durable task IDs.
         progress = job.params.get("active_task_id")
-    if pool_timeout and job.params.get("timeout_recovered") and job.params.get("timeout_progress") == progress:
+        part = job.params.get("generation_part")
+        if part and progress == part["stage"]:
+            progress = [progress, part["fingerprint"], len(part.get("parts", []))]
+    # For replayable code work allow a second delayed attempt after a
+    # full model cooldown. All stages still share the global recovery cap.
+    code_wait = release and job.kind == "engineering" and job.params.get("active_task_id") in ("backend", "frontend")
+    repeated = pool_timeout and job.params.get("timeout_recovered") and job.params.get("timeout_progress") == progress
+    if repeated and (not code_wait or job.params.get("timeout_repeated")):
         return False
     if not exc.retryable or count >= settings.provider_recovery_attempts:
         return False
@@ -39,14 +47,17 @@ def schedule(db, workflow, job, exc, *, release):
     if workflow.job_id != job.lease or workflow.cancel_requested:
         return False
     delay = recovery_delay(count, exc)
-    if delay > 300:  # never hold a job indefinitely or retry earlier than requested
+    if repeated:
+        delay = max(delay, settings.free_timeout_cooldown_seconds)
+    if delay > (86400 if release else 300):  # never hold a job indefinitely or retry earlier than requested
         return False
     wait = {"until": time.time() + delay, "attempt": count + 1, "limit": settings.provider_recovery_attempts,
             "provider": exc.provider, "reason": exc.code}
     job.params = {**job.params, "provider_wait": wait, "provider_recoveries": count + 1}
     if pool_timeout:
         job.params = {**job.params, "timeout_recovered": True, "timeout_progress": progress}
-        wait["limit"] = count + 1
+        job.params = {**job.params, "timeout_repeated": bool(repeated)}
+        wait["limit"] = min(settings.provider_recovery_attempts, count + (2 if code_wait and not repeated else 1))
     if release:
         job.status = "waiting"
     emit_event(db, job.project_id, "provider_waiting", status="waiting",
@@ -61,7 +72,47 @@ def resume(db, job):
         emit_event(db, job.project_id, "provider_resuming", message="Retrying the interrupted AI task")
 
 
-def infer(db, project, task, call):
+def infer(db, project, task, call, *, repair=False):
+    from app.agents.llm.http import job_charge
+    if not settings.llm_free_only or not db or not task:
+        return _infer(db, project, task, call)
+    workflow = db.query(WorkflowState).filter_by(project_id=project.id).first()
+    job = db.get(WorkflowJob, workflow.job_id) if workflow and workflow.job_id else None
+    if not job or job.project_id != project.id or job.status != "running":
+        return _infer(db, project, task, call)
+    lease, project_id = job.lease, job.project_id
+
+    def charge(transaction, capacity):
+        reserve_job(transaction, lease, project_id, repair, capacity)
+        # The transport uses a separate transaction for quota row locks.
+        # Reload only the JSON column before the worker next merges a checkpoint.
+        db.expire(job, ["params"])
+
+    token = job_charge.set(charge)
+    try:
+        return _infer(db, project, task, call)
+    finally:
+        job_charge.reset(token)
+
+
+def replay_versions(job, stage):
+    """Only replay when every upstream native design can be rematerialized."""
+    stages = ("architecture", "database", "backend", "frontend", "integration", "testing", "review", "security")
+    if stage not in stages:
+        return None
+    harness = job.params.get("harness", {})
+    versions = harness.get("versions", {})
+    if not versions or any(d.get("engine") != "Native" or "fix-" in d.get("assignment", "")
+                           for d in harness.get("decisions", [])):
+        return None
+    required = {"design_" + name for name in stages[:min(stages.index(stage), 4)]}
+    if stage in ("review", "security"):
+        required.add("generate_tests")
+    saved = set(job.params.get("components", {})) | set(job.params.get("resume_designs", {}))
+    return versions if required <= saved else None
+
+
+def _infer(db, project, task, call):
     """Hold the current stack for stages that cannot safely be restarted."""
     while True:
         try:
@@ -76,6 +127,12 @@ def infer(db, project, task, call):
             if job.kind == "feedback" and job.params.get("candidate_id"):
                 raise  # saved prototype can be resumed by the queue
             if job.kind == "engineering":
+                versions = replay_versions(job, getattr(task, "stage", None))
+                if versions and settings.llm_free_only:
+                    # The outer runner schedules only after unwinding the stage.
+                    exc.details["engineering_resume"] = versions
+                    exc.details["resume_stage"] = task.stage
+                    raise
                 job.params = {**job.params, "active_task_id": task.id}
             task.status = "waiting"
             if not schedule(db, wf, job, exc, release=False):

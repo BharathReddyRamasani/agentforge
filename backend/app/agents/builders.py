@@ -161,9 +161,14 @@ class FrontendAgent(BaseAgent):
         analysis = payload_input.get("analysis", {}) or {}
         return f"{analysis.get('project_name', '')} frontend pages components navigation forms"
 
-    def materialize(self, db: Session, project: Project, entities: list[dict], app_name: str, tagline: str = "", theme: dict | None = None, edits=()) -> dict[str, str]:
+    def materialize(self, db: Session, project: Project, entities: list[dict], app_name: str, tagline: str = "", theme: dict | None = None, edits=(), ui=None) -> dict[str, str]:
         """Generate the React + Vite + TypeScript application sources."""
-        files = _validated_files(generate_frontend_files(entities, app_name, tagline, theme), edits, "frontend/src")
+        files = _validated_files(generate_frontend_files(entities, app_name, tagline, theme, ui=ui), edits, "frontend/src")
+        if ui:
+            from app.services.codegen.interactions import preflight
+            issues = preflight(files, ui, bind=True)
+            if issues:
+                raise RejectedEdits("UI contract: " + "; ".join(issues[:8]))
         namespaced = {f"application/{p}": c for p, c in files.items()}
         fs = workspace.workspace_fs(project.id)
         for rel_path, content in namespaced.items():

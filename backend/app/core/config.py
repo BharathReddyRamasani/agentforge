@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     free_sandbase: bool = False
     free_sandbase_rpm: int = Field(4, ge=1, le=30)
     free_sandbase_daily: int = Field(20, ge=1, le=1000)
+    free_cloudflare: bool = False
+    cloudflare_account_id: str = ""
+    cloudflare_api_token: str = ""
+    ollama_repair: bool = False
+    ollama_hybrid: bool = False
+    ollama_queue_seconds: float = Field(2, ge=0, le=10)
+    ollama_small_timeout: int = Field(25, ge=5, le=60)
+    ollama_large_timeout: int = Field(45, ge=5, le=90)
     free_groq: bool = False
     free_gemini: bool = False
     groq_api_key: str = ""
@@ -57,8 +65,14 @@ class Settings(BaseSettings):
     llm_codegen_max_tokens: int = 16384
     llm_plan_max_tokens: int = 8192
     llm_structured_max_tokens: int = Field(8192, ge=1)
-    llm_timeout: float = 120.0
-    free_pool_budget_seconds: int = Field(270, ge=10, le=600)
+    llm_timeout: float = 180.0
+    local_repair_gguf: str = ""
+    local_repair_gpu_layers: int = Field(default=0, ge=-1, le=256)
+    free_job_initial_requests: int = Field(60, ge=1, le=500)
+    free_repair_initial_requests: int = Field(15, ge=1, le=100)
+    free_job_max_requests: int = Field(120, ge=1, le=500)
+    free_repair_max_requests: int = Field(30, ge=1, le=100)
+    free_pool_budget_seconds: int = Field(360, ge=10, le=600)
     free_timeout_cooldown_seconds: int = Field(180, ge=30, le=3600)
     llm_max_retries: int = Field(2, ge=0, le=6)
     provider_cooldown_seconds: int = Field(30, ge=1, le=600)
@@ -91,7 +105,7 @@ class Settings(BaseSettings):
     worker_poll_interval: float = 2.0
     worker_mode: str = "thread"
     sandbox_timeout: int = 300
-    sandbox_image: str = "agentforge-runtime:3"
+    sandbox_image: str = "agentforge-runtime:5"
     opencode_enabled: bool = False
     opencode_image: str = "agentforge-opencode:2.5.1"
     opencode_timeout: int = Field(300, ge=10, le=1800)

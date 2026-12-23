@@ -79,6 +79,19 @@ python -m uvicorn main:app --app-dir backend --port 8001
 # http://localhost:8001  (React + Vite + TypeScript production build)
 ```
 
+Open /login and choose Register to create an application account. The preview and
+local installation use separate databases and sessions. Sign in again after a session
+expires. Keep the same JWT_SECRET across server restarts for this installation.
+Changing it invalidates existing sessions. Keep it outside version control.
+
+In PowerShell, set the signing key before the first launch with
+`$env:JWT_SECRET = python -c "import secrets; print(secrets.token_hex(32))"`.
+Reuse the saved value when starting a new shell.
+
+After editing frontend source, run `npm install` and `npm run build` inside
+`frontend/` and refresh the page. The backend serves the compiled files in
+`frontend/dist/`.
+
 Frontend development mode (hot reload, API proxied to :8001):
 
 ```bash

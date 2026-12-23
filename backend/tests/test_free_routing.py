@@ -470,3 +470,20 @@ def test_token_reset_and_task_specific_backoff(monkeypatch):
     record_invalid_output(first, "plan_application")
     assert avoid_invalid_outputs(candidates, "plan_application")[0] is not first
     assert avoid_invalid_outputs(candidates, "analyze_requirement")[0] is first
+
+
+def test_large_journey_outage_spends_only_two_attempts():
+    from app.agents.llm.base import LLMTimeoutError
+    from app.schemas.prototype import JourneyDesign
+
+    calls = []
+    def respond(request):
+        calls.append(request.url.host)
+        raise httpx.ReadTimeout("slow")
+
+    pool = get_llm_provider("Product/UX & Prototype Agent")
+    for adapter in pool.free_candidates:
+        adapter._transport = httpx.MockTransport(respond)
+    with pytest.raises(LLMTimeoutError) as failure:
+        pool.complete_json("system", {"input": {"brief": "x" * 30000}}, JourneyDesign, "design_prototype_journeys")
+    assert failure.value.details["attempts"] == len(calls) == 2

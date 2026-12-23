@@ -28,6 +28,8 @@ from app.agents import (
 from app.agents.builders import RejectedEdits
 from app.agents.llm.base import LLMError
 from app.orchestrator.recovery import schedule
+from app.orchestrator.components import ComponentResults
+from app.orchestrator.repair import candidate_checkpoint, engineering_contract
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.logging import get_logger
@@ -41,10 +43,11 @@ from app.rag.pipeline import rag_pipeline
 from app.services import packaging, workspace
 from app.services.opencode.adapter import OpenCodeExecutionAdapter, verify_workspace
 from app.services.opencode.runtime import Cancelled
-from app.tools.frontend_build import build_frontend
+from app.tools.frontend_build import BuildCancelled, build_frontend
 from app.tools.git_tool import GitTool
 from app.tools.isolated import source_payload
 from app.services.codegen import records
+from app.services.codegen.interactions import interaction_contract, preflight, react_controls, repair_strategy
 
 logger = get_logger("agentforge.orchestrator")
 
@@ -121,7 +124,7 @@ class WorkflowRunner:
                 self._run_engineering(db, project, wf)
             else:
                 raise WorkflowFailedError(f"Unknown job type: {job_type}")
-        except (WorkflowCancelledError, Cancelled):
+        except (WorkflowCancelledError, Cancelled, BuildCancelled):
             try:
                 db.rollback()
                 project = db.get(Project, project_id)
@@ -147,6 +150,13 @@ class WorkflowRunner:
                         record = db.get(WorkflowJob, lease) if lease else None
                         if wf.cancel_requested:
                             self._mark_cancelled(db, project, wf)
+                        elif (job_type == "engineering" and isinstance(exc, LLMError)
+                              and exc.details.get("engineering_resume") and record and record.status == "running"):
+                            record.params = {**record.params, "resume_versions": exc.details["engineering_resume"],
+                                             "active_task_id": exc.details["resume_stage"]}
+                            deferred = schedule(db, wf, record, exc, release=True)
+                            if not deferred:
+                                self._fail(db, project, wf, f"engineering failed: {exc}")
                         elif (isinstance(exc, LLMError) and record and record.status == "running"
                               and (job_type in ("analyze", "plan", "prototype")
                                    or (job_type == "feedback" and record.params.get("candidate_id")))):
@@ -580,16 +590,27 @@ class WorkflowRunner:
             k: v for k, v in (approved.spec or {}).items()
             if k != "source"
         }
+        ui = interaction_contract(approved.spec.get("journeys", []), approved.spec.get("screens") or [],
+                                  (plan_data.get("prototype_scope") or {}).get("representative_data") or [])
+        if proto_summary.get("journeys"):
+            # Materialize only newly introduced defaults for older approvals.
+            proto_summary["journeys"] = [{"start_path": "/", "prerequisites": [], **j}
+                                          for j in proto_summary["journeys"]]
+        if proto_summary.pop("interaction_contract", None) not in (None, {}, ui):
+            raise WorkflowFailedError("Approved interaction contract differs from the approved journeys")
         design_context = {"requirement": req.content, "analysis": analysis, "plan": plan_data, "approved_prototype": proto_summary}
         app_name = analysis.get("project_name") or project.name
         fs = workspace.workspace_fs(project.id)
         compiler = records.for_plan(db, req, plan)
-        if compiler and approved.spec.get("journeys") != compiler.design().model_dump()["journeys"]:
+        if compiler and proto_summary.get("journeys") != compiler.design().model_dump()["journeys"]:
             compiler = None
         harness = EngineeringHarness(db, wf, design_context, {
             "prototype": approved.version, "requirements": req.version, "plan": plan.version,
         }, record_compiler=compiler)
         compiler = compiler if compiler is harness.compiler else None
+        pinned = harness.job.params.get("resume_versions")
+        if pinned and pinned != harness.versions:
+            raise WorkflowFailedError("Approval changed during provider wait. Review the latest prototype.")
         harness.preflight(BackendAgent, FrontendAgent, DebuggingAgent)
         if "source" in approved.spec or approved.spec.get("journeys"):
             from app.services.codegen.working_prototype import html_digest
@@ -633,7 +654,9 @@ class WorkflowRunner:
         db.commit()
         self._stage_start(db, project, wf, "architecture", "Architecture Agent started", agent="Architecture Agent")
         architecture = ArchitectureAgent(provider=harness.compiler) if harness.compiler else ArchitectureAgent()
-        arch = architecture.run(db, project, design_context)
+        components = ComponentResults(harness)
+        arch = components.run(architecture, project, design_context)
+        components.accept(architecture, arch)
         arch_data = json.loads(arch.model_dump_json())
         packaging.ensure_artifact_files(project.id, {"architecture.json": json.dumps(arch_data, indent=2)})
         rag_pipeline.index_artifact(project.id, "architecture", 0, 1, "architecture", "architecture", f"Architecture: {arch_data.get('summary', '')} Modules: {', '.join(arch_data.get('modules', []))}", {})
@@ -644,11 +667,23 @@ class WorkflowRunner:
         transition(db, project, ProjectStatus.DATABASE_DEVELOPMENT)
         self._stage_start(db, project, wf, "database", "Database Agent started", agent="Database Agent")
         db_agent = DatabaseAgent(provider=harness.compiler) if harness.compiler else DatabaseAgent()
-        schema = db_agent.run(db, project, {**design_context, "architecture": arch_data})
+        schema = components.run(db_agent, project, {**design_context, "architecture": arch_data})
         entities = [e.model_dump() for e in schema.entities]
+        contract = engineering_contract(entities, harness.versions)
+        contract["ui"] = ui
+        contract["outcomes"] = [
+            {phase: [{k: s[k] for k in ("target", "value")} for s in j.get(phase, []) if s["action"] == "expect"]
+             for phase in ("steps", "after_reload")} for j in proto_summary.get("journeys", [])
+        ]
+        fs.write_file("application/docs/application-spec.json", json.dumps(
+            {**contract, "application": proto_summary, "architecture": arch_data,
+             "requirements": plan_data.get("requirement_delivery", [])}, indent=2))
+        design_context["engineering_contract"] = contract
+        packaging.ensure_artifact_files(project.id, {"engineering_contract.json": json.dumps(contract, indent=2)})
         from app.services.codegen.database_sql import extract_journey_seed_users
         extra_users = extract_journey_seed_users(approved.spec.get("journeys", []))
-        db_agent.materialize(db, project, schema, app_name, extra_users=extra_users)
+        database_seed = db_agent.materialize(db, project, schema, app_name, extra_users=extra_users)
+        components.accept(db_agent, schema)
         self._commit(project.id, "Database layer generated")
         self._stage_done(db, project, wf, "database", "Database schema and models generated", agent="Database Agent")
 
@@ -671,28 +706,31 @@ class WorkflowRunner:
             "existing_scaffold_files": sorted(backend_seed.keys()),
             "source_files": {"backend/main.py": backend_seed["backend/main.py"]},
         }
-        for attempt in range(2):
+        for attempt in range(3):
             backend_agent = harness.agent(BackendAgent, "backend", entities, rejected=bool(attempt))
-            backend_design = backend_agent.run(db, project, backend_input)
+            backend_design = components.run(backend_agent, project, backend_input, retry=bool(attempt), seed=backend_seed)
             if backend_agent.use_opencode:
                 backend_design.edits = OpenCodeExecutionAdapter(db, project, backend_agent).assign(
                     "backend", backend_seed,
                     {**design_context, "design": backend_design.model_dump(exclude={"edits"}), "entities": entities},
                     ("backend",),
                 )
-            if backend_agent.provider.name != "mock" and not backend_design.edits:
-                raise WorkflowFailedError("Backend design did not implement any approved business behavior")
             harness.checkpoint()
             try:
+                if backend_agent.provider.name != "mock" and not backend_design.edits:
+                    raise RejectedEdits("Backend design did not implement any approved business behavior")
                 backend_agent.materialize(db, project, entities, app_name, edits=backend_design.edits)
                 break
             except RejectedEdits as edit_err:
-                if attempt or backend_agent.use_opencode:
+                if attempt >= 2 or backend_agent.use_opencode or harness.compiler:
                     raise
+                ev.emit_event(db, project.id, "repair_started", stage="backend",
+                              message=f"Correcting rejected backend edits ({attempt + 1}/2). Original files preserved.")
                 backend_input = {**backend_input,
                     "edit_error": f"{edit_err}. Use 1-route-at-a-time verbatim before/after edits copied directly from source_files, never duplicating existing CRUD routes, and anchor any new routes right above '_frontend_dist = Path(__file__)'.",
                 }
         rag_pipeline.index_artifact(project.id, "backend_design", 0, 1, "backend", "backend_design", json.dumps([e.model_dump() for e in backend_design.endpoints])[:4000], {})
+        components.accept(backend_agent, backend_design)
         self._commit(project.id, "Backend API generated")
         self._stage_done(db, project, wf, "backend", "Backend API generated", agent="Backend Agent")
 
@@ -701,7 +739,7 @@ class WorkflowRunner:
         self._stage_start(db, project, wf, "frontend", "Frontend Agent started", agent="Frontend Agent")
         tagline = str(analysis.get("core_value_proposition", ""))[:120]
         approved_theme = approved.spec.get("theme", {}) or {}
-        frontend_seed = generate_frontend_files(entities, app_name, tagline, approved_theme)
+        frontend_seed = generate_frontend_files(entities, app_name, tagline, approved_theme, ui=ui)
         # Extract the actual compiled backend route signatures and schemas so the SPA matches query params & payloads verbatim.
         try:
             backend_main_src = fs.read_file("application/backend/main.py")
@@ -725,6 +763,7 @@ class WorkflowRunner:
             "entities": entities,
             "seed_summary": seed_summary,
             "has_anonymous_journeys": has_anonymous_journeys,
+            "approved_controls": react_controls(ui),
             "backend_contract": [ep.model_dump() for ep in backend_design.endpoints],
             "backend_routes": route_lines,
             "backend_schemas": backend_schemas_src[:3500],
@@ -746,9 +785,9 @@ class WorkflowRunner:
                 )
             },
         }
-        for attempt in range(2):
+        for attempt in range(3):
             frontend_agent = harness.agent(FrontendAgent, "frontend", entities, rejected=bool(attempt))
-            frontend_design = frontend_agent.run(db, project, frontend_input)
+            frontend_design = components.run(frontend_agent, project, frontend_input, retry=bool(attempt), seed=frontend_seed)
             if frontend_agent.use_opencode:
                 frontend_design.edits = OpenCodeExecutionAdapter(db, project, frontend_agent).assign(
                     "frontend", frontend_seed,
@@ -756,15 +795,17 @@ class WorkflowRunner:
                      "backend_routes": route_lines, "backend_schemas": backend_schemas_src},
                     ("frontend",),
                 )
-            if frontend_agent.provider.name != "mock" and not frontend_design.edits:
-                raise WorkflowFailedError("Frontend design did not implement the approved user journey")
             harness.checkpoint()
             try:
-                frontend_agent.materialize(db, project, entities, app_name, tagline=tagline, theme=approved_theme, edits=frontend_design.edits)
+                if frontend_agent.provider.name != "mock" and not frontend_design.edits:
+                    raise RejectedEdits("Frontend design did not implement the approved user journey")
+                frontend_agent.materialize(db, project, entities, app_name, tagline=tagline, theme=approved_theme, edits=frontend_design.edits, ui=ui)
                 break
             except RejectedEdits as edit_err:
-                if attempt or frontend_agent.use_opencode:
+                if attempt >= 2 or frontend_agent.use_opencode or harness.compiler:
                     raise
+                ev.emit_event(db, project.id, "repair_started", stage="frontend",
+                              message=f"Correcting rejected frontend edits ({attempt + 1}/2). Original files preserved.")
                 frontend_input = {**frontend_input,
                     "edit_error": f"{edit_err}. Use short verbatim 3-20 line before excerpts copied directly from source_files, or before='' for complete new/replacement files; reuse existing ui.tsx/AuthContext.tsx/Login.tsx/Register.tsx.",
                 }
@@ -774,17 +815,50 @@ class WorkflowRunner:
         # Sub-stage progress is streamed as events so long npm/vite runs never look frozen.
         app_root = workspace.application_dir(project.id)
 
+        seen_candidates = set()
+        seen_sources = set()
+
         def repair(debugging, diagnosis, assignment, failure, folders):
             harness.checkpoint()
+            browser_fix = assignment.startswith("journey-fix-")
             if debugging.use_opencode:
                 diagnosis.edits = OpenCodeExecutionAdapter(db, project, debugging).assign(
                     assignment, source_payload(app_root, folders)["files"],
                     {"diagnosis": diagnosis.root_cause, "failure": failure[-4000:],
-                     "approved_prototype": proto_summary}, folders,
+                     "approved_prototype": proto_summary, "engineering_contract": contract,
+                     "strategy": repair_strategy(failure, int(assignment.rsplit("-", 1)[1])) if browser_fix else ""}, folders,
                 )
-            changed = debugging.repair(db, project, diagnosis, entities, app_name, tagline=tagline, theme=approved_theme)
-            if changed == []:
-                raise WorkflowFailedError("Repair produced no source changes. " + failure[-500:])
+            for correction in range(1 if browser_fix else 2):
+                harness.checkpoint()
+                try:
+                    if not debugging.use_opencode and any(e.path.split("/")[0] not in folders for e in diagnosis.edits):
+                        raise ValueError("Only edit the assigned directories: " + ", ".join(folders))
+                    if browser_fix and diagnosis.edits:
+                        patch = json.dumps([e.model_dump() for e in diagnosis.edits], sort_keys=True)
+                        if patch in seen_candidates:
+                            raise RejectedEdits("Repeated rejected patch")
+                        seen_candidates.add(patch)
+                    changed = debugging.repair(db, project, diagnosis, entities, app_name,
+                                               tagline=tagline, theme=approved_theme)
+                    if not changed:
+                        raise ValueError("Repair produced no source changes")
+                    if browser_fix:
+                        from hashlib import sha256
+                        changed_source = {p: fs.read_file(p) for p in sorted(changed)}
+                        digest = sha256(json.dumps(changed_source, sort_keys=True).encode()).digest()
+                        if digest in seen_sources:
+                            raise RejectedEdits("Repair repeated a previously rejected result")
+                        seen_sources.add(digest)
+                    return diagnosis
+                except ValueError as exc:
+                    if browser_fix or correction or debugging.use_opencode:
+                        raise RejectedEdits(str(exc)) from exc
+                    ev.emit_event(db, project.id, "repair_retry", stage=project.current_stage,
+                                  message="The proposed patch failed validation. Requesting a corrected patch.")
+                    diagnosis = debugging.run(db, project, {
+                        "engineering_contract": contract, "source_files": source_payload(app_root, folders)["files"],
+                        "failure_output": failure[-4000:], "edit_error": str(exc)[:500],
+                        "summary": "Return a different valid patch against the original files."})
 
         def _build_phase(info: dict) -> None:
             phase, event = info.get("phase", "?"), info.get("event", "?")
@@ -798,7 +872,6 @@ class WorkflowRunner:
             db.refresh(wf)
             return bool(wf.cancel_requested)
 
-        from app.tools.frontend_build import BuildCancelled
 
         try:
             build = build_frontend(app_root, on_phase=_build_phase, should_cancel=_should_cancel)
@@ -807,11 +880,17 @@ class WorkflowRunner:
             while not build.ok and not compiler and build_iter < max_builds:
                 ev.emit_event(db, project.id, "build_failed", stage="frontend", agent="Debugging Agent", message=f"Frontend build failed (iteration {build_iter}) — debugging", status="error")
                 debugging = harness.agent(DebuggingAgent, f"build-fix-{build_iter}", entities)
-                diagnosis = debugging.run(db, project, {"source_files": source_payload(app_root, ("frontend",))["files"], "failure_output": build.output[-4000:], "summary": f"vite build iteration {build_iter}"})
-                repair(debugging, diagnosis, f"build-fix-{build_iter}", build.output, ("frontend",))
-                debugging.record(db, project, f"build-{uuid.uuid4().hex[:8]}", build_iter, diagnosis)
-                self._commit(project.id, f"Frontend build fix iteration {build_iter}")
-                build = build_frontend(app_root, on_phase=_build_phase, should_cancel=_should_cancel)
+                diagnosis = debugging.run(db, project, {"engineering_contract": contract, "source_files": source_payload(app_root, ("frontend",))["files"], "failure_output": build.output[-4000:], "summary": f"vite build iteration {build_iter}"})
+                with candidate_checkpoint(app_root) as accept:
+                    diagnosis = repair(debugging, diagnosis, f"build-fix-{build_iter}", build.output, ("frontend",))
+                    candidate = build_frontend(app_root, on_phase=_build_phase, should_cancel=_should_cancel)
+                    if candidate.ok:
+                        accept()
+                        build = candidate
+                        debugging.record(db, project, f"build-{uuid.uuid4().hex[:8]}", build_iter, diagnosis)
+                        self._commit(project.id, f"Frontend build fix iteration {build_iter}")
+                    else:
+                        build.output = build.output[-2300:] + "\nRejected patch was reversed. Try another fix.\n" + candidate.output[-1400:]
                 build_iter += 1
         except BuildCancelled:
             self._mark_cancelled(db, project, wf)
@@ -821,20 +900,78 @@ class WorkflowRunner:
         packaging.ensure_artifact_files(project.id, {"frontend_build.log": build.output[-4000:]})
         self._stage_done(db, project, wf, "frontend", "React frontend generated and built (Vite dist ready)", agent="Frontend Agent")
 
+        if build_iter == 1:
+            components.accept(frontend_agent, frontend_design, same_job=True)
+
         # ---- Integration
         transition(db, project, ProjectStatus.INTEGRATION)
         self._stage_start(db, project, wf, "integration", "Integration Agent started", agent="Integration Agent")
         integration_agent = IntegrationAgent(provider=compiler)
-        integration = integration_agent.run(db, project, {
-            "analysis": analysis, "architecture": arch_data, "entities": entities,
-            "source_files": source_payload(app_root, ("backend", "frontend"))["files"],
-        })
-        failures = [key for key in ("api_connectivity", "data_flow", "auth_flow")
-                    if getattr(integration, key).strip().lower() != "pass"]
-        failures.extend(c.detail or c.area for c in integration.checks if c.status.strip().lower() == "fail")
-        if failures:
-            raise WorkflowFailedError(f"Integration contract check failed: {'; '.join(failures[:5])}")
+        def validate_integration():
+            harness.checkpoint()
+            result = integration_agent.run(db, project, {
+                "entities": entities, "engineering_contract": contract,
+                "scaffold": {**backend_seed, **frontend_seed,
+                             **{k.removeprefix("application/"): v for k, v in database_seed.items()}},
+                "source_files": source_payload(app_root, ("backend", "frontend"))["files"],
+            })
+            failures = [c.detail or c.area for c in result.checks if c.status.strip().lower() == "fail"]
+            if not failures:
+                failures = [key for key in ("api_connectivity", "data_flow", "auth_flow")
+                            if getattr(result, key).strip().lower() != "pass"]
+            failures.extend(preflight(source_payload(app_root, ("frontend",))["files"], ui))
+            return result, failures
+
+        integration, failures = validate_integration()
         packaging.ensure_artifact_files(project.id, {"integration.json": integration.model_dump_json(indent=2)})
+        if failures:
+            components.invalidate(backend_agent)
+        last_problem = ""
+        for index in range(1, min(settings.max_debug_iterations, 2) + 1):
+            if not failures or compiler:
+                break
+            assignment = f"integration-fix-{index}"
+            ev.emit_event(db, project.id, "repair_started", stage="integration",
+                          message=f"Repairing integration (attempt {index}). Rechecking contracts and build.")
+            debugging = harness.agent(DebuggingAgent, assignment, entities)
+            folders = ("backend", "frontend")
+            failure = "; ".join(failures[:5])[:3000]
+            diagnosis = debugging.run(db, project, {
+                "engineering_contract": contract, "approved_journeys": approved.spec.get("journeys", []),
+                "source_files": source_payload(app_root, folders)["files"],
+                "failure_output": failure, "previous_rejection": last_problem,
+                "summary": "Fix the conflicting implementation. Preserve authentication and tests."})
+            with candidate_checkpoint(app_root) as accept:
+                try:
+                    diagnosis = repair(debugging, diagnosis, assignment, failure, folders)
+                except RejectedEdits as exc:
+                    last_problem = str(exc)[:500]
+                    continue
+                issues = integration_agent.check_contracts(project.id, entities)["issues"]
+                if issues:
+                    last_problem = "; ".join(issues[:4])
+                    continue
+                if any(path.startswith("application/frontend/") for path in diagnosis.files_modified):
+                    rebuilt = build_frontend(app_root, on_phase=_build_phase, should_cancel=_should_cancel)
+                    if not rebuilt.ok:
+                        last_problem = rebuilt.output[-800:]
+                        continue
+                    build = rebuilt
+                candidate, problems = validate_integration()
+                if problems:
+                    last_problem = "; ".join(problems[:4])
+                    continue
+                harness.checkpoint()
+                accept()
+                integration, failures = candidate, []
+                debugging.record(db, project, assignment, index, diagnosis)
+                packaging.ensure_artifact_files(project.id, {
+                    "integration.json": integration.model_dump_json(indent=2), "frontend_build.log": build.output[-4000:]})
+                ev.emit_event(db, project.id, "repair_verified", stage="integration",
+                              message="Integration repair verified. Continuing with application tests.")
+        if failures:
+            raise WorkflowFailedError("Integration contract check failed: " + "; ".join(failures[:5])
+                                      + (" Last patch reversed: " + last_problem[:500] if last_problem else ""))
         self._commit(project.id, "Integration verified")
         self._stage_done(db, project, wf, "integration", "Frontend/backend integration verified", agent="Integration Agent")
 
@@ -845,7 +982,7 @@ class WorkflowRunner:
         endpoints = [e.model_dump() for e in arch.api_endpoints]
         from app.services.codegen.tests_gen import generate_tests_files
 
-        test_design = testing.run(db, project, {**design_context, "entities": entities, "endpoints": endpoints,
+        test_design = components.run(testing, project, {**design_context, "entities": entities, "endpoints": endpoints,
             "app_name": app_name, "baseline_tests": generate_tests_files(entities, app_name),
             "backend_source": source_payload(app_root, ("backend",))["files"]})
         testing.write_tests(db, project, entities, app_name, test_design)
@@ -853,27 +990,38 @@ class WorkflowRunner:
         iteration = 1
         suite = testing.run_tests(db, project, run_id, iteration)
         rag_pipeline.index_artifact(project.id, "test_results", 0, iteration, "testing", "test_run", f"Test run {run_id} iteration {iteration}: {suite.total} tests, {suite.passed} passed, status={suite.status}", {"run_id": run_id, "iteration": iteration})
+        if suite.status != "passed":
+            components.invalidate(backend_agent)
         while suite.status != "passed" and not compiler and iteration <= settings.max_debug_iterations:
             transition(db, project, ProjectStatus.DEBUGGING)
             wf.state = "DEBUGGING"
             db.commit()
             self._stage_start(db, project, wf, "debugging", f"Debugging iteration {iteration} started", agent="Debugging Agent")
             debugging = harness.agent(DebuggingAgent, f"test-fix-{iteration}", entities)
-            diagnosis = debugging.run(db, project, {"source_files": source_payload(app_root, ("backend", "frontend"))["files"], "failure_output": suite.output[-4000:], "summary": f"run={run_id} total={suite.total} passed={suite.passed} failed={suite.failed}"})
-            repair(debugging, diagnosis, f"test-fix-{iteration}", suite.output, ("backend",))
-            debugging.record(db, project, run_id, iteration, diagnosis)
-            rag_pipeline.index_artifact(project.id, "debug_results", 0, iteration, "debugging", "debug_fix", f"Iteration {iteration}: {diagnosis.root_cause}. Fix: {diagnosis.fix_applied}", {"run_id": run_id, "iteration": iteration})
-            self._commit(project.id, f"Debug fix iteration {iteration}")
-            states = dict(wf.stage_states or {})
-            states["debugging"] = "completed"
-            wf.stage_states = states
+            diagnosis = debugging.run(db, project, {"engineering_contract": contract, "source_files": source_payload(app_root, ("backend", "frontend"))["files"], "failure_output": suite.output[-4000:], "summary": f"run={run_id} total={suite.total} passed={suite.passed} failed={suite.failed}"})
+            with candidate_checkpoint(app_root) as accept:
+                diagnosis = repair(debugging, diagnosis, f"test-fix-{iteration}", suite.output, ("backend",))
+                debugging.record(db, project, run_id, iteration, diagnosis)
+                transition(db, project, ProjectStatus.TESTING)
+                wf.state = "TESTING"
+                db.commit()
+                self._check_cancel(db, project, wf)
+                iteration += 1
+                candidate = testing.run_tests(db, project, run_id, iteration)
+                harness.checkpoint()
+                issues = integration_agent.check_contracts(project.id, entities)["issues"]
+                if issues or candidate.status != "passed" or candidate.total < suite.total:
+                    reason = "; ".join(issues[:3]) or candidate.output[-1500:]
+                    suite.output = suite.output[-2200:] + "\nRejected patch (rolled back): " + reason
+                    ev.emit_event(db, project.id, "repair_rejected", stage="testing",
+                                  message="Restored previous source after unsuccessful backend repair.")
+                    continue
+                suite = candidate
+                accept()
+            rag_pipeline.index_artifact(project.id, "debug_results", 0, iteration - 1, "debugging", "debug_fix", f"Iteration {iteration - 1}: {diagnosis.root_cause}. Fix: {diagnosis.fix_applied}", {"run_id": run_id, "iteration": iteration - 1})
+            self._commit(project.id, f"Debug fix iteration {iteration - 1}")
+            wf.stage_states = {**(wf.stage_states or {}), "debugging": "completed"}
             db.commit()
-            transition(db, project, ProjectStatus.TESTING)
-            wf.state = "TESTING"
-            db.commit()
-            self._check_cancel(db, project, wf)
-            iteration += 1
-            suite = testing.run_tests(db, project, run_id, iteration)
             rag_pipeline.index_artifact(project.id, "test_results", 0, iteration, "testing", "test_run", f"Test run {run_id} iteration {iteration}: {suite.total} tests, {suite.passed} passed, status={suite.status}", {"run_id": run_id, "iteration": iteration})
         if suite.status != "passed":
             raise WorkflowFailedError(f"Tests still failing after {settings.max_debug_iterations} debugging iteration(s): {suite.output[-500:]}")
@@ -881,48 +1029,98 @@ class WorkflowRunner:
             build = build_frontend(app_root, on_phase=_build_phase, should_cancel=_should_cancel)
             if not build.ok:
                 raise WorkflowFailedError("Rebuild after debugging failed: " + build.output[-500:])
+        if iteration == 1:
+            components.accept(testing, test_design, same_job=True)
         # Projects without authored journeys still need evidence from a real browser.
         smoke = None
         if not approved.spec.get("journeys"):
             from app.services.codegen.react_app import record_smoke_journey
-            from app.tools.isolated import verify_application_journeys
-
             smoke = record_smoke_journey(entities)
-            if smoke:
-                harness.checkpoint()
-                report = verify_application_journeys(app_root, [smoke])
-                packaging.ensure_artifact_files(project.id, {"record_smoke.log": report})
-        if approved.spec.get("journeys"):
+        journeys = approved.spec.get("journeys") or ([smoke] if smoke else [])
+        if not journeys:
+            from app.tools.isolated import verify_application_journeys
+            harness.checkpoint()
+            report = verify_application_journeys(app_root, [])
+            packaging.ensure_artifact_files(project.id, {"account_smoke.log": report})
+        else:
             from app.tools.isolated import SandboxUnavailable, verify_application_journeys
 
-            for repair_attempt in range(settings.max_debug_iterations + 1):
-                try:
-                    journey_report = verify_application_journeys(app_root, approved.spec["journeys"])
-                    break
-                except SandboxUnavailable:
-                    raise
-                except RuntimeError as exc:
+            harness.checkpoint()
+            try:
+                journey_report = verify_application_journeys(app_root, journeys)
+            except SandboxUnavailable:
+                raise
+            except RuntimeError as exc:
+                original_failure = str(exc)
+                if "target=" not in original_failure:
+                    components.invalidate(backend_agent)
+                previous = ""
+                for repair_attempt in range(1, (0 if compiler else min(3, settings.max_debug_iterations)) + 1):
+                    harness.checkpoint()
                     ev.emit_event(db, project.id, "application_journey_failed", stage="testing",
-                                  message=f"Application workflow failed before repair {repair_attempt + 1}: {str(exc)[-500:]}",
-                                  status="error")
-                    if compiler or repair_attempt == settings.max_debug_iterations:
-                        raise WorkflowFailedError(f"Approved application journey failed: {exc}") from exc
-                    debugging = harness.agent(DebuggingAgent, f"journey-fix-{repair_attempt + 1}", entities)
+                                  message=f"Repairing the failed browser workflow (attempt {repair_attempt}).")
+                    assignment = f"journey-fix-{repair_attempt}"
+                    strategy = repair_strategy(original_failure, repair_attempt)
+                    folders = ("frontend",) if ("target=" in original_failure and "Timeout" in original_failure
+                                                and repair_attempt == 1) else ("backend", "frontend")
+                    debugging = harness.agent(DebuggingAgent, assignment, entities)
                     diagnosis = debugging.run(db, project, {
-                        "requirement": req.content, "approved_journeys": approved.spec["journeys"],
-                        "source_files": source_payload(app_root, ("backend", "frontend"))["files"],
-                        "failure_output": str(exc), "summary": "Compiled application failed an approved workflow",
+                        "engineering_contract": contract, "requirement": req.content, "approved_journeys": journeys,
+                        "source_files": source_payload(app_root, folders)["files"],
+                        "failure_output": original_failure, "previous_rejection": previous,
+                        "approved_controls": react_controls(ui),
+                        "summary": strategy + " Preserve the approved workflow and tests. "
+                                   + "Allowed directories: " + ", ".join(folders),
                     })
-                    repair(debugging, diagnosis, f"journey-fix-{repair_attempt + 1}", str(exc), ("backend", "frontend"))
-                    debugging.record(db, project, run_id, iteration + repair_attempt + 1, diagnosis)
-                    build = build_frontend(app_root, on_phase=_build_phase, should_cancel=_should_cancel)
-                    if not build.ok:
-                        raise WorkflowFailedError("Build after journey repair failed: " + build.output[-500:])
-                    testing.write_tests(db, project, entities, app_name, test_design)
-                    suite = testing.run_tests(db, project, run_id, iteration + repair_attempt + 1)
-                    if suite.status != "passed":
-                        raise WorkflowFailedError("Backend regression after journey repair: " + suite.output[-500:])
-            packaging.ensure_artifact_files(project.id, {"approved_journeys.log": journey_report})
+                    with candidate_checkpoint(app_root) as accept:
+                        try:
+                            diagnosis = repair(debugging, diagnosis, assignment, original_failure, folders)
+                        except RejectedEdits as rejected:
+                            previous = str(rejected)[:500]
+                            continue
+                        issues = integration_agent.check_contracts(project.id, entities)["issues"]
+                        if issues:
+                            previous = "; ".join(issues[:4])
+                            continue
+                        ui_issues = preflight(source_payload(app_root, ("frontend",))["files"], ui)
+                        if ui_issues:
+                            previous = "; ".join(ui_issues[:4])
+                            continue
+                        candidate_build = build_frontend(app_root, on_phase=_build_phase, should_cancel=_should_cancel)
+                        if not candidate_build.ok:
+                            previous = candidate_build.output[-800:]
+                            continue
+                        # Keep the original tests fixed while evaluating a repair.
+                        candidate_suite = testing.run_tests(db, project, run_id, iteration + repair_attempt)
+                        if candidate_suite.status != "passed" or candidate_suite.total < suite.total:
+                            previous = candidate_suite.output[-800:]
+                            continue
+                        try:
+                            journey_report = verify_application_journeys(app_root, journeys)
+                        except SandboxUnavailable:
+                            raise
+                        except RuntimeError as rejected:
+                            previous = str(rejected)[-800:]
+                            continue
+                        harness.checkpoint()
+                        if any(path.startswith("application/backend/") for path in diagnosis.files_modified):
+                            components.invalidate(backend_agent)
+                        accept()
+                        suite = candidate_suite
+                        iteration += repair_attempt
+                        debugging.record(db, project, run_id, iteration, diagnosis)
+                        self._commit(project.id, "Verified browser repair")
+                        break
+                else:
+                    raise WorkflowFailedError("Approved application journey failed: " + original_failure[-620:]
+                                              + " Last repair: " + previous[-350:]) from exc
+            log_name = "record_smoke.log" if smoke else "approved_journeys.log"
+            packaging.ensure_artifact_files(project.id, {log_name: journey_report})
+        verified_runtime = packaging.verified_runtime(app_root)
+        # A changed component must not be restored from the superseded design.
+        if not any(d["assignment"].startswith(("build-fix-", "integration-fix-", "journey-fix-"))
+                   for d in harness.decisions):
+            components.accept(frontend_agent, frontend_design)
         if suite.passed < 1 or suite.errors or suite.failed:
             raise WorkflowFailedError("A clean, non-empty test suite is required")
         harness.checkpoint()
@@ -1002,7 +1200,11 @@ class WorkflowRunner:
         packages = {}
         for kind in packaging.PACKAGE_NAMES:
             harness.checkpoint()
-            packages[kind] = package_digest(packaging.build_zip(project.id, kind))
+            archive = packaging.build_zip(project.id, kind)
+            if kind in {"application", "full"}:
+                packaging.verify_runtime_archive(archive, verified_runtime)
+            packages[kind] = package_digest(archive)
+        components.clear()
         harness.save(packages=packages, tests_passed=suite.passed, record_smoke=smoke["name"] if smoke else None, journeys_passed=len(approved.spec.get("journeys", [])))
         self._stage_done(db, project, wf, "deployment", "Deployment prepared and packaged", agent="Deployment Agent")
 

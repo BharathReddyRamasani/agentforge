@@ -15,6 +15,7 @@ from app.models.project import WorkflowJob, WorkflowState
 from app.models.project import Project
 from app.rag.pipeline import rag_pipeline
 from app.schemas.prototype import JourneyDesign, PrototypeJourney, PrototypeSource, PrototypeSpec, Screen, WorkingPrototype
+from app.services.codegen.interactions import interaction_contract, preview_inputs
 from app.services.codegen.working_prototype import html_digest, prototype_styles, render_working_prototype
 from app.services import workspace
 from app.services.codegen.prototype_renderer import render_prototype
@@ -143,6 +144,8 @@ class PrototypeAgent(BaseAgent):
                                     theme=scope.get("theme") or {}, features=scope.get("include", []),
                                     user_flow=[j.name for j in design.journeys], journeys=design.journeys,
                                     acceptance_criteria=criteria, source=source)
+            spec.interaction_contract = interaction_contract(
+                impl_inputs["journeys"], scope["screens"], scope.get("representative_data") or [])
             html = render_working_prototype(spec.app_name, source)
             spec.html_sha256 = html_digest(html)
         fs = workspace.workspace_fs(project.id)
@@ -429,7 +432,9 @@ class JourneyAgent(PrototypeAgent):
         # On the one scheduled timeout retry, reduce the generation size.
         # Only reuse validated groups on this job's pinned prototype inputs.
         saved = job.params.get("journey_first_group") if job else None
-        if len(criteria) < 2 or not (saved or (job and job.params.get("timeout_recovered"))):
+        large_design = self.provider.name == "free_pool" and (
+            len(criteria) > 6 or sum(len(str(c)) for c in criteria) > 3000)
+        if len(criteria) < 2 or not (large_design or saved or (job and job.params.get("timeout_recovered"))):
             try:
                 return generate(numbered, 6)
             except LLMValidationError:
@@ -480,7 +485,8 @@ Add displays Saved followed by the entered values. Search and reset display a re
 Leave local_actions empty for domain-specific logic, permissions or unsupported calculations.
 Use NEW distinct keys for creation, never conflicting with starting sample data. For lookup, edit or
 delete, use an exact existing sample or create the record first in that same journey. Do not invent data.
-Each journey starts in a fresh session on the default landing screen (never assume another journey already logged in or seeded state). Explicitly include any navigation or role-switch clicks needed to reach a form or action. Group related criteria into 2 to 5 concise workflows (3 to 12 steps each, reusing consistent data-testid targets). Cover every 1-based numbered criterion.
+Set screen to the actual starting screen and start_path to its local URL path (default /, /login or /register for direct sign-in or registration). List prerequisite records or account roles in prerequisites. Never include real credentials.
+Each journey starts in a fresh session on the specified screen (never assume another journey already logged in or seeded state). Explicitly include any navigation or role-switch clicks needed to reach a form or action. Group related criteria into 2 to 5 concise workflows (3 to 12 steps each, reusing consistent data-testid targets). Cover every 1-based numbered criterion.
 Use plain stable data-testid targets (e.g. search-input, search-btn, filtered-result-title), never CSS selectors or XPath.
 Write 2 to 18 steps per journey. Include a click before the final expect. Omit filename except for uploads.
 Example search steps:
@@ -518,18 +524,8 @@ class PrototypeImplementationAgent(PrototypeAgent):
 
     def implement(self, db, project, inputs, *, job=None):
         journeys = inputs.get("journeys", [])
-        controls = {}
-        entry_points = []
-        select_options = {}
-        for journey in journeys:
-            steps = journey["steps"]
-            entry_points.append(steps[0]["target"])
-            for step in [*steps, *journey.get("after_reload", [])]:
-                controls.setdefault(step["target"], set()).add(step["action"])
-                if step["action"] == "select":
-                    options = select_options.setdefault(step["target"], set())
-                    options.add(step["value"])
-                    options.update(step.get("choices") or [])
+        contract = interaction_contract(journeys, inputs.get("prototype_scope", {}).get("screens") or [])
+        controls, entry_points, select_options = preview_inputs(contract)
         base_inputs = {
             "project_name": inputs.get("project_name", getattr(project, "name", "")),
             "requirement": str(inputs.get("requirement", ""))[:1000],

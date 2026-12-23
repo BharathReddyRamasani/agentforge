@@ -1,5 +1,6 @@
 """Packaging service: builds ZIP archives for the download center."""
 
+import hashlib
 import zipfile
 import os
 import uuid
@@ -29,6 +30,31 @@ LEGACY_EXCLUDED = {
 EXCLUDED_DIR_NAMES = {"node_modules", ".git", "__pycache__", ".vite", ".turbo"}
 EXCLUDED_SUFFIXES = (".pyc", ".pyo")
 EXCLUDED_NAMES = {".DS_Store", "Thumbs.db"}
+
+
+def verified_runtime(root: Path) -> dict[str, str]:
+    """Capture the exact browser-tested bundle and application Python source."""
+    manifest = {}
+    for folder in ("frontend/dist", "backend"):
+        for file in (root / folder).rglob("*"):
+            if not file.is_file() or (folder == "backend" and file.suffix != ".py"):
+                continue
+            if file.is_symlink() or root.resolve() not in file.resolve().parents:
+                raise ValueError("Invalid runtime path")
+            name = "application/" + file.relative_to(root).as_posix()
+            manifest[name] = hashlib.sha256(file.read_bytes()).hexdigest()
+    if not {"application/frontend/dist/index.html", "application/backend/main.py"} <= manifest.keys():
+        raise ValueError("Incomplete verified application")
+    return manifest
+
+
+def verify_runtime_archive(archive: Path, manifest: dict[str, str]) -> None:
+    with zipfile.ZipFile(archive) as bundle:
+        shipped = {name for name in bundle.namelist() if name.startswith("application/frontend/dist/")
+                   or (name.startswith("application/backend/") and name.endswith(".py"))}
+        if shipped != manifest.keys() or any(
+                hashlib.sha256(bundle.read(name)).hexdigest() != digest for name, digest in manifest.items()):
+            raise ValueError("Archived runtime differs from browser-tested application")
 
 
 def build_zip(project_id: int, kind: str) -> Path:

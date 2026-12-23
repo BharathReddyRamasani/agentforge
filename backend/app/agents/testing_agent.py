@@ -24,10 +24,11 @@ class WorkflowTests(BaseModel):
     @field_validator("source")
     @classmethod
     def validate_module(cls, source):
-        try:
-            tree = ast.parse(source)
-        except SyntaxError as exc:
-            raise ValueError(f"Invalid pytest source at line {exc.lineno}: {exc.msg}") from exc
+        from app.services.codegen.source_edits import checked_python
+        source, tree = checked_python(source, "tests/test_workflows.py")
+        from app.core.guardrails import LLMGuardrails
+        if not LLMGuardrails.validate_code_safety("tests/test_workflows.py", source).passed:
+            raise ValueError("Generated tests failed static safety checks")
         tests = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")]
         if not any(isinstance(node, ast.Assert) for test in tests for node in ast.walk(test)):
             raise ValueError("Include an executable test function with a domain outcome assertion")

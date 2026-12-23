@@ -231,9 +231,11 @@ def on_startup():
 
 def require_auth(authorization: str = Header(default="")) -> int:
     scheme, _, token = authorization.partition(" ")
-    user_id = decode_token(token if token else scheme)
+    if not authorization.strip():
+        raise HTTPException(status_code=401, detail="Authentication required", headers={{"WWW-Authenticate": "Bearer"}})
+    user_id = decode_token(token) if scheme.lower() == "bearer" and token else None
     if user_id is None:
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
+        raise HTTPException(status_code=401, detail="Invalid or expired token", headers={{"WWW-Authenticate": "Bearer"}})
     return user_id
 
 

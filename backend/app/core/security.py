@@ -1,6 +1,7 @@
 """Authentication security: password hashing and JWT handling."""
 
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import bcrypt
 import hashlib
@@ -28,10 +29,12 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 
 def create_access_token(subject: str, expires_minutes: int | None = None) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(
+    issued = datetime.now(timezone.utc)
+    expire = issued + timedelta(
         minutes=expires_minutes or settings.access_token_expire_minutes
     )
-    payload = {"sub": subject, "exp": expire, "iat": datetime.now(timezone.utc)}
+    # JWT timestamps have second precision. Logout must revoke only this login.
+    payload = {"sub": subject, "exp": expire, "iat": issued, "jti": uuid4().hex}
     return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM)
 
 

@@ -48,7 +48,7 @@ def test_recovery(task, initial, reason):
 
 @pytest.mark.parametrize("recover", [True, False])
 def test_pool_shares_budget_and_keeps_partial_output_private(monkeypatch, recover):
-    monkeypatch.setattr("app.agents.llm.free.rank", list)
+    monkeypatch.setattr("app.agents.llm.free.rank", lambda candidates, task: list(candidates))
     calls = []
 
     def reply(request):

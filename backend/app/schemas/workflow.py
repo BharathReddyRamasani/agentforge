@@ -19,7 +19,20 @@ class ProviderWait(BaseModel):
     reason: str
 
 
+class FreeBudget(BaseModel):
+    kind: str
+    used: int
+    limit: int
+    maximum: int
+    repairs: int
+    repair_limit: int
+    repair_maximum: int
+    extensions: int
+    checkpoints: int
+
+
 class WorkflowStatus(BaseModel):
+    free_budget: FreeBudget | None = None
     provider_wait: ProviderWait | None = None
     execution_mode: str = "auto"
     harness: dict | None = None

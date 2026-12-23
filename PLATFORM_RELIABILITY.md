@@ -25,12 +25,12 @@ A 4 GB GPU is unnecessary for this path. Remote model timeouts and account quota
 | Control | Recommended starting policy |
 | --- | --- |
 | Model selection | Rank by task, quota usage, and recent latency and failures. Prefer independent accounts after task-specific ordering. Defer Groq for large payloads. Reserve at most one SandBase route when enabled. |
-| Health | Worker-local penalty with a five-minute half-life. No prompts, credentials or project IDs in the score. Shared database windows remain authoritative. |
-| Attempt budget | Three total attempts per pool call, corrections included. No nested transport retries. |
-| Time | 35 seconds for analysis, 45 for small preview tasks, typically 60–90 for other structured work. Selected source and prototype tasks above 24,000 rendered characters can use up to 120 seconds. |
-| Pool deadline | Effective maximum 270 seconds per call, including when an older environment specifies 540. A smaller configured pool or request timeout still applies. Remaining time is divided across remaining routes. Three routes initially receive at most 90 seconds each. |
+| Health | Database-backed task and model penalty with a 15-minute half-life plus a five-minute worker penalty. No prompts, credentials or project IDs in the score. |
+| Attempt budget | Up to three attempts per pool call including corrections. Selected large tasks use at most two routes. |
+| Time | 45 seconds for analysis and short preview work, up to 150 seconds for code. See [task limits](INFERENCE_RELIABILITY.md). |
+| Pool deadline | 120 to 360 seconds by task. The configured pool and request limits can reduce these ceilings. Remaining time is divided across remaining routes. |
 | Cooldowns | Default model timeout pause 180 seconds. HTTP 429 waits at least 60 seconds and 503 at least 30. Honor longer provider reset signals. Repeated malformed output is deprioritized for that task for 180 seconds. |
-| Recovery | Default job budget of three delayed recoveries with 30, 60 and 120 second bases plus up to 25% jitter. A wait over 300 seconds ends automatic recovery. One pool-timeout recovery per unchanged checkpoint or engineering task, within the shared ceiling. |
+| Recovery | Default job budget of three delayed recoveries with 30, 60 and 120 second bases plus up to 25% jitter. Maximum wait per recovery is 300 seconds in a running worker or 24 hours for a released job. One pool-timeout retry per unchanged checkpoint, up to two for replayable queued frontend and backend work within the shared ceiling. |
 | Quota | Keep LLM_FREE_ONLY enabled. Set local daily and minute ceilings within the actual account allowances. Local counters cannot establish the vendor's remaining quota. |
 
 OpenRouter requests use allowlisted free variants and zero price ceilings. Direct provider keys should belong to dedicated unbilled accounts. AgentForge cannot inspect external billing status. Development-only routes are unavailable in production. No live provider requests were used in this verification.
@@ -67,6 +67,6 @@ python scripts/conference.py --mode local
 | Next.js production build and disposable browser workflow | Passed through ZIP download, with no console or HTTP errors reported |
 | Local demo launcher prerequisite check | Passed |
 
-The 193 tests above exclude repeat runs. A separate timing run repeated 19 checks successfully. Two offline deliveries took 39.27 and 39.54 seconds, including automated approval and ZIP checks. A hybrid pipeline with simulated model responses took 40.75 seconds. These measurements exclude human review and live inference. To estimate a live run, add queue time, total model latency, retry waits and extra builds to the local work. For example, 20 sequential calls averaging 15 seconds add five minutes before any repairs. The 270-second limit applies separately to each pool call.
+The 193 tests above exclude repeat runs. A separate timing run repeated 19 checks successfully. Two offline deliveries took 39.27 and 39.54 seconds, including automated approval and ZIP checks. A hybrid pipeline with simulated model responses took 40.75 seconds. These measurements exclude human review and live inference. To estimate a live run, add queue time, total model latency, retry waits and extra builds to the local work. For example, 20 sequential calls averaging 15 seconds add five minutes before any repairs. The task deadline applies separately to each pool call.
 
 The UI test recorded aborted network requests during navigation and download, but reached the final success assertion. Python emitted a Requests dependency compatibility warning and a Starlette test client deprecation warning. Review dependency pins before distribution.

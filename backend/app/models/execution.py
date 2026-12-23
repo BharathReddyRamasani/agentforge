@@ -9,6 +9,19 @@ from app.core.database import Base
 from app.models.user import utcnow
 
 
+class RoutePerformance(Base):
+    """Bounded aggregate telemetry. No project, user, prompt or response data."""
+    __tablename__ = "route_performance"
+    task: Mapped[str] = mapped_column(String(64), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(32), primary_key=True)
+    model: Mapped[str] = mapped_column(String(128), primary_key=True)
+    samples: Mapped[int] = mapped_column(Integer, nullable=False)
+    failures: Mapped[int] = mapped_column(Integer, nullable=False)
+    latency: Mapped[float] = mapped_column(Float, nullable=False)
+    penalty: Mapped[float] = mapped_column(Float, nullable=False)
+    updated: Mapped[float] = mapped_column(Float, nullable=False)
+
+
 class ProviderWindow(Base):
     __tablename__ = "provider_windows"
     provider: Mapped[str] = mapped_column(String(32), primary_key=True)

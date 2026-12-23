@@ -5,10 +5,10 @@
 <style>
 body {margin:0;display:flex;flex-direction:column;height:100dvh;background:#101420;color:#e7ebff;font:14px system-ui}
 header {display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.6rem 1rem}
-button {color:#11172e;background:#c4f4de;border:0;border-radius:.55rem;padding:.65rem 1rem;cursor:pointer}
+button {font-weight:600;color:#11172e;background:#c4f4de;border:0;border-radius:.55rem;padding:.65rem 1rem;cursor:pointer}
 #root {flex:1;border:0;width:100%;background:white}
 </style></head><body>
-<header><span role="status">Starting isolated application…</span><button hidden>Restart preview</button></header>
+<header><span role="status">Starting isolated application…</span><button hidden>Reconnect</button></header>
 <iframe id="root" title="Isolated application" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe>
 <script>
 const frame = document.querySelector("iframe");
@@ -19,23 +19,92 @@ url.search = "";
 history.replaceState(null,"",url);
 url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 url.pathname = url.pathname.replace(/preview\/?$/, "session");
-const socket = new WebSocket(url);
-socket.onmessage = event => {
-  const data = JSON.parse(event.data);
-  if (data.ready) {
-    frame.srcdoc = /*DOCUMENT*/;
-    statusLine.textContent = "Live sandbox · Use sample data. Session resets on reload.";
-  } else frame.contentWindow.postMessage(data, "*");
-};
+const template = /*DOCUMENT*/;
+let socket, runtime, retry, timer, deadline, failures = 0, paused = false, terminal = false;
+const inflight = new Map();
+function setStatus(message, action) {
+  statusLine.textContent = message;
+  restart.hidden = !action;
+  restart.textContent = action || "Reconnect";
+}
+function live() {
+  const mins = Math.max(1, Math.ceil((deadline - Date.now()) / 60000));
+  setStatus("Live sandbox · Temporary data · " + mins + " min remaining");
+}
+function connect() {
+  if (paused || terminal || (socket && socket.readyState < 2)) return;
+  clearTimeout(retry);
+  const ws = socket = new WebSocket(url);
+  ws.onmessage = event => {
+    if (ws !== socket) return;
+    const data = JSON.parse(event.data);
+    if (data.ready) {
+      deadline = Date.now() + data.seconds * 1000;
+      failures = 0;
+      if (runtime !== data.runtime) {
+        const previous = runtime;
+        runtime = data.runtime;
+        frame.srcdoc = template.replace("AF_PREVIEW_APP_TOKEN", btoa(data.appToken || ""));
+        if (previous) setStatus("A new sandbox started. Previous temporary data expired.");
+        else live();
+      } else live();
+      clearInterval(timer);
+      timer = setInterval(() => {
+        if (ws.readyState === 1) ws.send('{"ping":true}');
+        if (restart.hidden) live();
+      }, 45000);
+    } else if (!data.alive && inflight.has(data.id)) {
+      const request = inflight.get(data.id);
+      inflight.delete(data.id);
+      frame.contentWindow.postMessage(data, "*");
+    }
+  };
+  ws.onclose = event => {
+    if (ws !== socket) return;
+    clearInterval(timer);
+    inflight.clear();
+    frame.contentWindow.postMessage({offline:true}, "*");
+    if (paused) return;
+    if (event.code === 4401 || event.code === 1008) {
+      terminal = true;
+      frame.removeAttribute("srcdoc");
+      setStatus("AgentForge sign-in expired. Sign in again and reopen the project.");
+    } else if (event.code === 4429) {
+      terminal = true;
+      setStatus("Preview capacity reached. Close another preview and retry.", "Retry");
+    } else if (event.code === 4408) {
+      terminal = true;
+      setStatus("Temporary sandbox ended. Start a new session to continue.", "Start fresh");
+    } else if (++failures <= 4) {
+      setStatus("Reconnecting to the sandbox… Attempt " + failures + " of 4");
+      retry = setTimeout(connect, 1000 * 2 ** (failures - 1));
+    } else setStatus("Unable to connect. Check AgentForge sign-in and Docker availability.", "Retry");
+  };
+}
 window.addEventListener("message", event => {
-  if (event.source === frame.contentWindow && event.origin === "null" && socket.readyState === 1)
-    socket.send(JSON.stringify(event.data));
+  if (event.source !== frame.contentWindow || event.origin !== "null") return;
+  if (socket?.readyState !== 1) {
+    frame.contentWindow.postMessage({offline:true}, "*");
+    return;
+  }
+  const data = event.data;
+  if (Number.isInteger(data?.id)) {
+    inflight.set(data.id, {path:data.path, authorized:Boolean(data.headers?.authorization)});
+  } else if (typeof data?.logout !== "string") return;
+  socket.send(JSON.stringify(data));
 });
-socket.onclose = event => {
-  statusLine.textContent = event.code === 1008 ? "Sign in again or close another preview." :
-    "Sandbox stopped. Restart to open a fresh session.";
-  restart.hidden = false;
-};
 restart.onclick = () => location.reload();
-window.addEventListener("pagehide", () => socket.close());
+window.addEventListener("pagehide", () => {
+  paused = true;
+  clearTimeout(retry);
+  socket?.close();
+});
+window.addEventListener("pageshow", () => { paused = false; connect(); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !terminal) {
+    if (socket?.readyState === 1) socket.send('{"ping":true}');
+    else connect();
+  }
+});
+connect();
 </script></body></html>

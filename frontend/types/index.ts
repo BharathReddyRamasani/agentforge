@@ -28,6 +28,11 @@ export interface StageState {
 export type ExecutionMode = "auto" | "standard" | "advanced";
 
 export interface Workflow {
+  free_budget?: {
+    kind: string; used: number; limit: number; maximum: number;
+    repairs: number; repair_limit: number; repair_maximum: number;
+    extensions: number; checkpoints: number;
+  } | null;
   provider_wait?: { until: number; attempt: number; limit: number; provider: string; reason: string } | null;
   execution_mode?: ExecutionMode;
   harness?: {

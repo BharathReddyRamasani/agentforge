@@ -159,7 +159,7 @@ No existing route or response schema was removed. The normal sequence uses `POST
 2. From the repository root run the following commands against the runner.
 
 ```sh
-docker build -t agentforge-runtime:3 docker/sandbox
+docker build -t agentforge-runtime:5 docker/sandbox
 docker build -t agentforge-opencode:2.5.1 docker/opencode
 ```
 
@@ -169,7 +169,7 @@ docker build -t agentforge-opencode:2.5.1 docker/opencode
 
 ## Verification on 15 December 2026
 
-Tests used Windows, Python 3.11.9, Linux containers on Docker Desktop and the existing `agentforge-runtime:3` validator. No production database, user project or Manus source was used as an SDK input.
+Tests used Windows, Python 3.11.9, Linux containers on Docker Desktop and the existing `agentforge-runtime:5` validator. No production database, user project or Manus source was used as an SDK input.
 
 | Check | Evidence and limits |
 | --- | --- |

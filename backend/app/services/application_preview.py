@@ -12,7 +12,9 @@ from app.core.config import settings
 from app.tools.isolated import source_payload
 
 HERE = Path(__file__).parent
-ACTIVE = set()
+ACTIVE = {}
+GRACE = 15 * 60
+LIFETIME = 2 * 60 * 60
 
 
 def preview_page(dist: Path) -> str:
@@ -70,60 +72,168 @@ def normalize_request(data):
     return dict(method=data["method"], path=path, headers=headers, body=body)
 
 
-async def session(socket: WebSocket, root: Path, owner: int):
-    """No host mounts, exposed ports or platform credentials."""
-    key = (owner, uuid.uuid4().hex)
-    if len(ACTIVE) >= 4 or sum(uid == owner for uid, _ in ACTIVE) >= 2:
-        await socket.close(code=1008)
-        return
-    ACTIVE.add(key)
-    name = "agentforge-preview-" + key[1]
-    proc = None
-    try:
-        await socket.accept()
+class Runtime:
+    """One serialized, isolated app per signed-in browser session and build."""
+
+    def __init__(self, key):
+        self.key = key
+        self.name = "agentforge-preview-" + uuid.uuid4().hex
+        self.proc = self.timer = None
+        self.lock = asyncio.Lock()
+        self.clients = 0
+        self.deadline = asyncio.get_running_loop().time() + LIFETIME
+        self.app_token = ""
+        self.remaining = 10000
+        self.closed = False
+        self.started = False
+
+    async def start(self, root):
         payload = await asyncio.to_thread(source_payload, root, ("backend",))
         runner = (HERE / "preview_runner.py").read_text(encoding="utf8")
-        proc = await asyncio.create_subprocess_exec(
-            "docker", "run", "--rm", "--pull=never", "--name", name, "--network", "none",
+        self.proc = await asyncio.create_subprocess_exec(
+            "docker", "run", "--rm", "--pull=never", "--name", self.name, "--network", "none",
             "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--pids-limit=64", "--memory=512m", "--cpus=1", "--user", "1000:1000",
             "--tmpfs", "/tmp:rw,nosuid,nodev,size=96m,mode=1777", "-e", "HOME=/tmp",
             "-i", "--entrypoint", "timeout", settings.sandbox_image,
-            "910", "python", "-I", "-u", "-c", runner,
+            str(LIFETIME + 45), "python", "-I", "-u", "-c", runner,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, limit=4_000_000,
         )
 
-        async def exchange(message):
-            proc.stdin.write(json.dumps(message).encode() + b"\n")
-            await proc.stdin.drain()
-            return json.loads(await proc.stdout.readline())
-
-        if await asyncio.wait_for(exchange(payload), 30) != {"ready": True}:
+        if await asyncio.wait_for(self.exchange(payload), 40) != {"ready": True}:
             raise ValueError("Preview startup failed")
-        await socket.send_json({"ready": True})
-        async with asyncio.timeout(900):
-            for _ in range(1000):
-                raw = await socket.receive_text()
+        self.started = True
+
+    async def exchange(self, message):
+        self.proc.stdin.write(json.dumps(message).encode() + b"\n")
+        await self.proc.stdin.drain()
+        return json.loads(await self.proc.stdout.readline())
+
+    async def stop(self):
+        if self.closed:
+            return
+        self.closed = True
+        if ACTIVE.get(self.key) is self:
+            ACTIVE.pop(self.key)
+        if self.timer:
+            self.timer.cancel()
+        self.app_token = ""
+        if self.proc and self.proc.returncode is None:
+            self.proc.stdin.close()
+            try:
+                await asyncio.wait_for(self.proc.wait(), 3)
+            except asyncio.TimeoutError:
+                cleanup = await asyncio.create_subprocess_exec(
+                    "docker", "rm", "-f", self.name, stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL)
+                await asyncio.wait_for(cleanup.wait(), 15)
+
+    def detach(self):
+        self.clients -= 1
+        if not self.clients and not self.closed:
+            loop = asyncio.get_running_loop()
+            def expire():
+                if not self.clients:
+                    ACTIVE.pop(self.key, None)
+                    asyncio.create_task(self.stop())
+            self.timer = loop.call_at(min(self.deadline, loop.time() + GRACE), expire)
+
+
+async def shutdown_previews():
+    await asyncio.gather(*(r.stop() for r in list(ACTIVE.values())), return_exceptions=True)
+
+
+async def session(socket: WebSocket, root: Path, owner: int, identity: str, authorize):
+    """Identity is a one-way login fingerprint. Platform credentials never enter Docker."""
+    try:
+        build = (root / "frontend/dist/index.html").stat().st_mtime_ns
+    except OSError:
+        await socket.close(code=1011)
+        return
+    key = (owner, identity, root.resolve(), build)
+    await socket.accept()
+    runtime = ACTIVE.get(key)
+    if not runtime:
+        if len(ACTIVE) >= 4 or sum(k[0] == owner for k in ACTIVE) >= 2:
+            idle = [r for k, r in ACTIVE.items() if k[0] == owner and not r.clients]
+            if not idle:
+                await socket.close(code=4429)
+                return
+            asyncio.create_task(idle[0].stop())
+            ACTIVE.pop(idle[0].key)
+        runtime = ACTIVE[key] = Runtime(key)
+    if runtime.clients >= 6:
+        await socket.close(code=4429)
+        return
+    if runtime.timer:
+        runtime.timer.cancel()
+    runtime.clients += 1
+    try:
+        async with runtime.lock:
+            if not runtime.proc and not runtime.closed:
+                try:
+                    await runtime.start(root)
+                except (Exception, asyncio.CancelledError):
+                    await runtime.stop()
+                    raise
+        if runtime.closed:
+            await socket.close(code=1011)
+            return
+        if not await authorize():
+            await socket.close(code=4401)
+            return
+        await socket.send_json({"ready": True, "runtime": runtime.name, "appToken": runtime.app_token,
+                                "seconds": int(runtime.deadline - asyncio.get_running_loop().time())})
+        async with asyncio.timeout_at(runtime.deadline):
+            while not runtime.closed:
+                try:
+                    raw = await asyncio.wait_for(socket.receive_text(), 60)
+                except asyncio.TimeoutError:
+                    raw = '{"ping":true}'
+                if not await authorize():
+                    await socket.close(code=4401)
+                    return
                 if len(raw) > 2_100_000:
                     raise ValueError("Preview request too large")
                 data = json.loads(raw)
-                result = await asyncio.wait_for(exchange(normalize_request(data)), 25)
+                if data == {"ping": True}:
+                    await socket.send_json({"alive": True})
+                    continue
+                if isinstance(data, dict) and set(data) == {"logout"}:
+                    if data["logout"] == runtime.app_token:
+                        runtime.app_token = ""
+                    continue
+                request = normalize_request(data)
+                async with runtime.lock:
+                    if runtime.closed or runtime.remaining <= 0:
+                        break
+                    runtime.remaining -= 1
+                    try:
+                        result = await asyncio.wait_for(runtime.exchange(request), 25)
+                    except (Exception, asyncio.CancelledError):
+                        await runtime.stop()
+                        raise
+                    if request["path"] == "/api/auth/login" and 200 <= result["status"] < 300:
+                        try:
+                            token = json.loads(base64.b64decode(result["body"])).get("access_token")
+                            if isinstance(token, str) and token.isascii() and len(token) <= 8192:
+                                runtime.app_token = token
+                        except (ValueError, AttributeError):
+                            pass
+                    if result["status"] == 401 and request["headers"].get("authorization") == "Bearer " + runtime.app_token:
+                        runtime.app_token = ""
                 await socket.send_json({"id": data["id"], "status": result["status"],
                                         "type": result["type"], "body": result["body"]})
-        await socket.close()
+        await runtime.stop()
+        await socket.close(code=4408)
     except WebSocketDisconnect:
         pass
     except (ValueError, OSError, KeyError, TypeError, RuntimeError, TimeoutError):
+        if not runtime.proc or runtime.proc.returncode is not None or runtime.deadline <= asyncio.get_running_loop().time():
+            await runtime.stop()
         if socket.client_state.name == "CONNECTED":
-            await socket.close(code=1011)
+            code = 4408 if runtime.started and runtime.deadline <= asyncio.get_running_loop().time() else 1011
+            await socket.close(code=code)
     finally:
-        ACTIVE.discard(key)
-        if proc and proc.returncode is None:
-            proc.stdin.close()
-            try:
-                await asyncio.wait_for(proc.wait(), 3)
-            except asyncio.TimeoutError:
-                cleanup = await asyncio.create_subprocess_exec(
-                    "docker", "rm", "-f", name, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-                await asyncio.wait_for(cleanup.wait(), 15)
+        runtime.detach()

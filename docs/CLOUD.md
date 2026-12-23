@@ -6,7 +6,7 @@ This package provisions nothing. It targets a Linux host with Docker Compose sup
 
 - Prepare two sibling DNS records for the web application and API pointing to the gateway. Use a private DNS name for the runner. Allow inbound web traffic only on TCP 80 and 443. Restrict administrative access. Check that 172.29.243.0/28 does not conflict with existing networks.
 - Treat the runner as disposable and isolated from production networks and data. Require mutual TLS on the private daemon. Allow access only from the application host. Place its client ca.pem, cert.pem and key.pem in a private directory outside the project. Do not mount the host Docker socket.
-- Build `docker build -t agentforge-runtime:3 docker/sandbox` on the runner. The initial configuration uses free-only routing and Auto with native engineering. To enable SDK execution, follow [OpenCode](OPENCODE.md) and build the matching runner image first.
+- Build `docker build -t agentforge-runtime:5 docker/sandbox` on the runner. The initial configuration uses free-only routing and Auto with native engineering. To enable SDK execution, follow [OpenCode](OPENCODE.md) and build the matching runner image first.
 - Rotate previously exposed API keys and use a fresh OpenRouter credential. No key or production database is included. Neither the public DNS names nor the external TLS chain have been tested.
 
 ## Configure on a fresh application host
